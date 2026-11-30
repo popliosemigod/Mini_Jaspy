@@ -5,17 +5,20 @@ static SemaphoreHandle_t tx_mutex;
 static void (*cmd_cb)(const char *) = NULL;
 static volatile uint32_t mic_req_until = 0;
 
+// A XIAO ESP32-S3 usa a USB NATIVA do chip (Serial = HWCDC, sem conversor CH343); a Freenove usa a
+// UART0 + CH343. Cada classe tem um conjunto diferente de ajustes, entao os chamamos so se existirem.
+template <typename T> static auto try_rx_buf(T &s, size_t n, int) -> decltype(s.setRxBufferSize(n), void()) { s.setRxBufferSize(n); }
+template <typename T> static void try_rx_buf(T &, size_t, long) {}
+template <typename T> static auto try_tx_buf(T &s, size_t n, int) -> decltype(s.setTxBufferSize(n), void()) { s.setTxBufferSize(n); }
+template <typename T> static void try_tx_buf(T &, size_t, long) {}
+template <typename T> static auto try_tx_timeout(T &s, uint32_t ms, int) -> decltype(s.setTxTimeoutMs(ms), void()) { s.setTxTimeoutMs(ms); }
+template <typename T> static void try_tx_timeout(T &, uint32_t, long) {}
+
 void link_begin() {
-  // Freenove: Serial = UART0 via chip CH343, 2 Mbaud.
-  // XIAO: Serial = USB nativa do ESP32-S3 (HWCDC); a velocidade e a da USB e o "baud" e ignorado.
-  Serial.setRxBufferSize(32768);
-#if ARDUINO_USB_CDC_ON_BOOT && ARDUINO_USB_MODE
-  Serial.setTxBufferSize(32768);  // cabe uma foto JPEG inteira
-  Serial.setTxTimeoutMs(50);      // sem o PC lendo (robo.py fechado), desiste rapido em vez de travar
-#else
-  Serial.setTxBufferSize(16384);
-#endif
-  Serial.begin(LINK_BAUD);
+  try_rx_buf(Serial, 32768, 0);
+  try_tx_buf(Serial, 16384, 0);
+  try_tx_timeout(Serial, 20, 0);  // USB nativa sem PC lendo: nao travar o firmware esperando
+  Serial.begin(LINK_BAUD);        // na USB nativa a velocidade e ignorada (USB full speed)
   tx_mutex = xSemaphoreCreateMutex();
 }
 
@@ -26,6 +29,21 @@ void link_send(char type, const void *data, size_t len) {
   const uint8_t *p = (const uint8_t *)data;
   for (size_t i = 0; i < len; i++) x ^= p[i];
   xSemaphoreTake(tx_mutex, portMAX_DELAY);
+#if defined(BOARD_XIAO_S3_SENSE)
+  // USB nativa (HWCDC): cada Serial.write mexe no FIFO enquanto a interrupcao que o esvazia tambem escreve
+  // nele, e o excesso some NO MEIO do quadro. Em 3 escritas, as respostas ('S', 'F') se perdiam (30/11/2026:
+  // 0 de 3 'stats'; em 23/11 a escrita unica levou a 30 de 30). Por isso o quadro vai numa escrita so.
+  static uint8_t *quadro = NULL;
+  if (quadro == NULL) quadro = (uint8_t *)ps_malloc(65535 + 6);
+  if (quadro != NULL) {
+    memcpy(quadro, h, 5);
+    if (len) memcpy(quadro + 5, p, len);
+    quadro[5 + len] = x;
+    Serial.write(quadro, len + 6);
+    xSemaphoreGive(tx_mutex);
+    return;
+  }
+#endif
   Serial.write(h, 5);
   if (len) Serial.write(p, len);
   Serial.write(&x, 1);

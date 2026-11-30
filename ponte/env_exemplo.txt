@@ -1,0 +1,18 @@
+# Copie para ponte/.env (o instalar.bat faz isso) e preencha. O .env NAO vai para o GitHub.
+
+# Voz principal: ElevenLabs (https://elevenlabs.io > Profile > API Keys)
+ELEVENLABS_API_KEY=
+# Voz pronta da biblioteca (padrao "Adam"). Escolha outra na Voice Library e cole o voice_id aqui.
+ELEVENLABS_VOICE_ID=pNInz6obpgDQGcFmaJgB
+# Modelo de baixa latencia e multilingue (fala pt-BR)
+ELEVENLABS_MODEL=eleven_flash_v2_5
+
+# Reserva gratis (sem chave), voz neural da Microsoft: pt-BR-AntonioNeural, pt-BR-FranciscaNeural...
+JASPY_VOZ_EDGE=pt-BR-AntonioNeural
+# auto (ElevenLabs -> edge -> Maria) | elevenlabs | edge | maria
+JASPY_VOZ=auto
+
+# Agente (Claude Code em segundo plano): limite de tempo por tarefa, em segundos
+JASPY_AGENTE_TIMEOUT=900
+# 1 = passa --chrome ao Claude Code (integracao com o Chrome, se a sua versao do Claude Code tiver)
+JASPY_AGENTE_CHROME=0

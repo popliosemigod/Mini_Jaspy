@@ -1,4 +1,6 @@
-"""Link binario com a placa pelo cabo USB (UART / CH343) - ver cam/src/link.h.
+"""Link binario com a placa pelo cabo USB - ver cam/src/link.h.
+
+XIAO ESP32-S3 Sense: USB nativa do chip (VID 0x303A, Espressif). Freenove antiga: CH343 (VID 0x1A86).
 
 Quadro: [0xA5][0x5A][tipo:1][tamanho:2 LE][dados][xor dos dados:1]
 Placa -> PC: 'M' microfone, 'L' log, 'J' JPEG, 'F' JSON de rostos/estado, 'S' estatisticas
@@ -9,19 +11,15 @@ import json, queue, threading, time
 import serial
 import serial.tools.list_ports
 
-BAUD = 2000000      # Freenove (CH343). Na XIAO a USB e nativa e o baud e ignorado.
-SPK_RATE = 22050    # taxa do alto-falante: igual ao SPK_RATE do firmware (cam/src/robo.h)
-
-# Placas conhecidas, por VID USB:
-#   0x303A = Espressif (USB nativa do ESP32-S3: XIAO ESP32-S3 Sense)
-#   0x2886 = Seeed (XIAO com USB pelo TinyUSB)
-#   0x1A86 = WCH CH343 (Freenove ESP32-S3 CAM)
-KNOWN_VIDS = (0x303A, 0x2886, 0x1A86)
+BAUD = 2000000          # ignorado pela USB nativa da XIAO; usado pelo CH343 da Freenove
+ESPRESSIF_VID = 0x303A  # XIAO ESP32-S3 (USB nativa)
+CH343_VID = 0x1A86      # Freenove ESP32-S3 CAM (conversor CH343)
 
 
 def find_port():
-    for vid in KNOWN_VIDS:
-        for p in serial.tools.list_ports.comports():
+    ports = list(serial.tools.list_ports.comports())
+    for vid in (ESPRESSIF_VID, CH343_VID):
+        for p in ports:
             if p.vid == vid:
                 return p.device
     return None
@@ -33,12 +31,8 @@ class UsbRobot:
     def __init__(self, port=None, on_log=None):
         self.port = port or find_port()
         if not self.port:
-            raise RuntimeError("placa nao encontrada em nenhuma porta USB (CH343)")
-        s = serial.Serial()
-        s.port, s.baudrate, s.timeout = self.port, BAUD, 0.1
-        s.dtr = False; s.rts = False  # nao reinicia a placa ao abrir
-        s.open()
-        self.ser = s
+            raise RuntimeError("placa nao encontrada em nenhuma porta USB (XIAO ESP32-S3 / CH343)")
+        self.ser = self._open()
         self.tx_lock = threading.Lock()
         self.on_log = on_log or (lambda t: None)
         self.mic_q = queue.Queue(maxsize=500)  # ~10 s
@@ -51,6 +45,29 @@ class UsbRobot:
         threading.Thread(target=self._keepalive, daemon=True).start()
         self.host = f"USB {self.port}"
 
+    def _open(self):
+        s = serial.Serial()
+        s.port, s.baudrate, s.timeout = self.port, BAUD, 0.1
+        s.dtr = False; s.rts = False  # nao reinicia a placa ao abrir
+        s.open()
+        return s
+
+    def _reopen(self):
+        """A USB nativa da XIAO some e volta a cada reinicio da placa: reabre a porta sozinho."""
+        try:
+            self.ser.close()
+        except Exception:
+            pass
+        while True:
+            time.sleep(1.0)
+            try:
+                self.port = find_port() or self.port
+                self.ser = self._open()
+                self.on_log(f"[link] porta {self.port} reaberta")
+                return
+            except Exception:
+                continue
+
     # ---------------- baixo nivel ----------------
     def send(self, typ, data=b""):
         if isinstance(data, str):
@@ -60,21 +77,31 @@ class UsbRobot:
             x ^= b
         frame = bytes([0xA5, 0x5A, ord(typ), len(data) & 0xFF, len(data) >> 8]) + data + bytes([x])
         with self.tx_lock:
-            self.ser.write(frame)
+            try:
+                self.ser.write(frame)
+            except Exception:
+                pass   # porta caiu (placa reiniciando): o _rx reabre
 
     def cmd(self, text):
         self.send("C", text)
 
+    # Tamanho maximo de cada tipo de quadro. A USB nativa da XIAO (HWCDC) perde bytes no meio de quadros
+    # grandes; um cabecalho estragado com tamanho absurdo fazia o leitor esperar para sempre e engolir todas
+    # as respostas seguintes (30/11/2026: depois de uma foto, nenhum 'stats' voltava mais).
+    MAX_LEN = {"M": 4096, "L": 1024, "S": 4096, "F": 8192, "J": 65535}
+
     def _rx(self):
         buf = bytearray()
+        parado_desde = None
         while True:
             try:
                 d = self.ser.read(8192)
             except Exception:
-                time.sleep(0.5); continue
-            if not d:
+                self._reopen(); buf.clear(); continue
+            if d:
+                buf += d
+            elif not buf:
                 continue
-            buf += d
             while True:
                 i = buf.find(b"\xA5\x5A")
                 if i < 0:
@@ -84,8 +111,20 @@ class UsbRobot:
                 if len(buf) < 5:
                     break
                 typ = chr(buf[2]); n = buf[3] | (buf[4] << 8)
+                if n > self.MAX_LEN.get(typ, 0):  # cabecalho estragado (tipo ou tamanho impossivel)
+                    self.bad_frames += 1
+                    del buf[:2]; continue
                 if len(buf) < 6 + n:
+                    # incompleto: se nada novo completar em 0,5 s, faltaram bytes -> descarta e ressincroniza
+                    if d:
+                        parado_desde = None
+                    elif parado_desde is None:
+                        parado_desde = time.time()
+                    elif time.time() - parado_desde > 0.5:
+                        self.bad_frames += 1
+                        del buf[:2]; parado_desde = None; continue
                     break
+                parado_desde = None
                 payload = bytes(buf[5:5 + n]); chk = buf[5 + n]
                 x = 0
                 for b in payload:
@@ -139,10 +178,12 @@ class UsbRobot:
         return self._stats if self._stats_ev.wait(timeout) else None
 
     def capture(self, timeout=7):
-        self._jpeg_ev.clear(); self.cmd("capture")
-        if not self._jpeg_ev.wait(timeout):
-            return None
-        return self._jpeg or None
+        # A USB nativa da XIAO perde alguns quadros grandes: tenta de novo uma vez, com metade do prazo.
+        for prazo in (timeout, max(3, timeout // 2)):
+            self._jpeg_ev.clear(); self.cmd("capture")
+            if self._jpeg_ev.wait(prazo) and self._jpeg:
+                return self._jpeg
+        return None
 
     def wake(self, ms=20000):
         self.cmd(f"wake {int(ms)}")
@@ -153,12 +194,31 @@ class UsbRobot:
     def look(self, pan, tilt):
         self.cmd(f"servo {int(pan)} {int(tilt)}")
 
+    def track(self, on):
+        """Pescoco segue o rosto (so durante a conversa)."""
+        self.cmd(f"track {1 if on else 0}")
+
+    def sleep_camera(self):
+        """Camera dorme ja (o 'wake 0' nao acorda; ela dorme pelo tempo ocioso do firmware)."""
+        self.cmd("wake 0")
+
     def echo(self, on):
         self.cmd(f"echo {1 if on else 0}")
 
+    def hmm(self, variante=-1):
+        """'Hmmm' gerado na propria placa (instantaneo) + cabeca inclinada pensando."""
+        self.cmd(f"hmm {int(variante)}")
+
+    def hmm_stop(self):
+        self.cmd("hmm_stop")
+
+    def volume(self, pct):
+        """Volume da placa em %. A placa nunca passa do teto SPK_VOLUME_MAX (robo.h)."""
+        self.cmd(f"volume {int(pct)}")
+
     def play(self, pcm: bytes):
         """Envia a fala em blocos de 20 ms, um pouco mais rapido que o tempo real."""
-        PKT = SPK_RATE * 2 // 50  # 20 ms de PCM16 mono
+        PKT = 640
         self.send("B")
         t0 = time.time()
         for k, i in enumerate(range(0, len(pcm), PKT)):

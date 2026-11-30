@@ -28,3 +28,9 @@ __pycache__/
 capture_teste.jpg
 capture_usb.jpg
 *.zip
+
+# Jaspy: chaves (ElevenLabs etc.), cache de voz e a oficina do agente (arquivos gerados no PC)
+ponte/.env
+.env
+ponte/cache_voz/
+ponte/oficina/

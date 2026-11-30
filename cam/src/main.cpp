@@ -17,7 +17,7 @@ static WiFiMulti wifi_multi;
 // Redes Wi-Fi conhecidas (so para a pagina da camera; o robo funciona pelo USB sem Wi-Fi).
 // As senhas ficam em wifi_redes.h, que NAO vai para o GitHub (.gitignore). Para criar:
 // copie wifi_redes_exemplo.h para wifi_redes.h e preencha. Sem ele, compila com o exemplo
-// (sem redes) e a placa usa so a rede propria "Robo-ESP32".
+// (sem redes) e a placa usa so a rede propria "Jaspy-Robo".
 struct WifiCred { const char *ssid, *pass; };
 #if __has_include("wifi_redes.h")
 #include "wifi_redes.h"
@@ -26,48 +26,13 @@ struct WifiCred { const char *ssid, *pass; };
 #include "wifi_redes_exemplo.h"
 #endif
 
-const char *NAME_KNOWN = "Rapaz bonito e inteligente";
-const char *NAME_UNKNOWN = "Creatura";
+// Nomes desenhados na imagem e enviados ao cerebro. O dono cadastrado e o "Mestre".
+const char *NAME_KNOWN = "Mestre";
+const char *NAME_UNKNOWN = "Estranho";
 // Semelhanca minima (de -1 a 1) para considerar que e o rapaz. Maior = mais rigoroso.
 const float MATCH_THRESHOLD = 0.55f;
 
-#if defined(PLACA_XIAO_SENSE)
-// Pinagem da camera da XIAO ESP32-S3 Sense (conector da placa de expansao, OV2640/OV3660)
-#define PWDN_GPIO_NUM  -1
-#define RESET_GPIO_NUM -1
-#define XCLK_GPIO_NUM  10
-#define SIOD_GPIO_NUM  40
-#define SIOC_GPIO_NUM  39
-#define Y9_GPIO_NUM    48
-#define Y8_GPIO_NUM    11
-#define Y7_GPIO_NUM    12
-#define Y6_GPIO_NUM    14
-#define Y5_GPIO_NUM    16
-#define Y4_GPIO_NUM    18
-#define Y3_GPIO_NUM    17
-#define Y2_GPIO_NUM    15
-#define VSYNC_GPIO_NUM 38
-#define HREF_GPIO_NUM  47
-#define PCLK_GPIO_NUM  13
-#else
-// Pinagem ESP32-S3-EYE / Freenove ESP32-S3 WROOM CAM
-#define PWDN_GPIO_NUM  -1
-#define RESET_GPIO_NUM -1
-#define XCLK_GPIO_NUM  15
-#define SIOD_GPIO_NUM  4
-#define SIOC_GPIO_NUM  5
-#define Y9_GPIO_NUM    16
-#define Y8_GPIO_NUM    17
-#define Y7_GPIO_NUM    18
-#define Y6_GPIO_NUM    12
-#define Y5_GPIO_NUM    10
-#define Y4_GPIO_NUM    8
-#define Y3_GPIO_NUM    9
-#define Y2_GPIO_NUM    11
-#define VSYNC_GPIO_NUM 6
-#define HREF_GPIO_NUM  7
-#define PCLK_GPIO_NUM  13
-#endif
+// Pinagem da camera: cam/src/placa.h (XIAO ESP32-S3 Sense por padrao), incluido via robo.h
 
 #define IMG_W 320
 #define IMG_H 240
@@ -95,7 +60,7 @@ static HumanFaceDetectMNP01 *det2;
 static FaceRecognition112V1S8 *recognizer;
 
 // ---------- fonte 5x7 (somente os caracteres usados) ----------
-static const char FONT_CHARS[] = " 0123456789%.CRabeglinoprtuz";
+static const char FONT_CHARS[] = " 0123456789%.CRabeglinoprtuzMEsh";
 static const uint8_t FONT[][5] = {
   {0x00,0x00,0x00,0x00,0x00}, // ' '
   {0x3E,0x51,0x49,0x45,0x3E}, {0x00,0x42,0x7F,0x40,0x00}, {0x42,0x61,0x51,0x49,0x46},
@@ -119,6 +84,10 @@ static const uint8_t FONT[][5] = {
   {0x04,0x3F,0x44,0x40,0x20}, // t
   {0x3C,0x40,0x40,0x20,0x7C}, // u
   {0x44,0x64,0x54,0x4C,0x44}, // z
+  {0x7F,0x02,0x0C,0x02,0x7F}, // M
+  {0x7F,0x49,0x49,0x49,0x41}, // E
+  {0x48,0x54,0x54,0x54,0x20}, // s
+  {0x7F,0x08,0x04,0x04,0x78}, // h
 };
 
 static void fill_rect(uint16_t *img, int x1, int y1, int x2, int y2, uint16_t c) {
@@ -231,7 +200,7 @@ static volatile bool camera_on = false;
 static volatile int cam_xclk_mhz = 20;           // /config?xclk=10 reduz interferencia
 static volatile bool cam_reinit = false;
 static volatile uint32_t cam_wakeups = 0;
-#define VISION_IDLE_MS 20000
+#define VISION_IDLE_MS 8000    // camera dorme 8 s depois do ultimo uso (so acorda quando o PC pede)
 static bool init_camera();
 
 void vision_wake(uint32_t ms) {
@@ -274,7 +243,7 @@ static void vision_task(void *) {
       int area = (r.box[2] - r.box[0]) * (r.box[3] - r.box[1]);
       if (area > best_area) { best_area = area; best_cx = (r.box[0] + r.box[2]) / 2; best_cy = (r.box[1] + r.box[3]) / 2; }
       face_info_t id;
-      id.id = -1; id.similarity = -1.0f;  // sem rostos cadastrados (fotos ausentes): todo mundo e "Creatura"
+      id.id = -1; id.similarity = -1.0f;  // sem rostos cadastrados (fotos ausentes): todo mundo e "Estranho"
       if (recognizer->get_enrolled_id_num() > 0) id = recognizer->recognize(img, shape, r.keypoint);
       bool known = id.similarity >= MATCH_THRESHOLD;
       const char *name = known ? NAME_KNOWN : NAME_UNKNOWN;
@@ -329,7 +298,7 @@ const v=document.getElementById('v'),b=document.getElementById('b');
 const S='http://'+location.hostname+':81/stream';
 v.src=S;v.onerror=()=>setTimeout(()=>{v.src=S+'?'+Date.now()},1000);
 setInterval(()=>fetch('/faces').then(r=>r.json()).then(j=>{
- let h=j.list.length?j.list.map(f=>'<span class="'+(f.name=='Creatura'?'u':'k')+'">'+f.name+'</span> '
+ let h=j.list.length?j.list.map(f=>'<span class="'+(f.name=='Estranho'?'u':'k')+'">'+f.name+'</span> '
   +Math.round(f.sim*100)+'%').join('<br>'):'Nenhum rosto';
  b.innerHTML=h+'<br><small>'+j.fps.toFixed(1)+' fps</small>';}).catch(()=>{}),400);
 </script></body></html>)HTML";
@@ -533,12 +502,16 @@ static void wifi_tune() {
 // ---------- comandos vindos do PC pelo USB (quadros 'C') ----------
 // Executados numa tarefa propria para nao travar a recepcao do audio do alto-falante.
 static QueueHandle_t cmd_queue;
-static volatile bool wifi_enabled = true;
+// Wi-Fi gasta energia e gera ruido; o Jaspy funciona pelo USB. Desligado no boot (liga com o comando "wifi 1").
+#ifndef WIFI_ON_BOOT
+#define WIFI_ON_BOOT 0
+#endif
+static volatile bool wifi_enabled = WIFI_ON_BOOT;
 
 // ---------- rede Wi-Fi propria da placa (modo reserva) ----------
 // Se a placa nao achar nenhuma rede conhecida (ex.: em outro lugar), ela cria a propria rede para a
 // pagina da camera continuar acessivel pelo celular. O robo em si nao precisa disso (funciona pelo USB).
-#define AP_SSID "Robo-ESP32"
+#define AP_SSID "Jaspy-Robo"
 #define AP_PASS ""                     // rede ABERTA (sem senha), a pedido do usuario: facil de entrar e ver
 #define AP_AFTER_MS 30000              // sem rede conhecida por 30 s -> cria a rede propria
 #define AP_STA_RETRY_MS 120000         // com a rede propria ativa, procura as conhecidas a cada 2 min
@@ -579,6 +552,14 @@ static void cmd_task(void *) {
       robo_gesture(a);
     } else if (sscanf(c, "servo %d %d", &x, &y) == 2) {
       robo_set_angles(x, y);
+    } else if (sscanf(c, "hmm %d", &x) == 1) {
+      robo_hmm(x);                       // "hmm -1" = variante aleatoria
+    } else if (!strcmp(c, "hmm")) {
+      robo_hmm(-1);
+    } else if (!strcmp(c, "hmm_stop")) {
+      robo_hmm_stop();
+    } else if (sscanf(c, "volume %d", &x) == 1) {
+      robo_set_volume(x);                // limitado a SPK_VOLUME_MAX
     } else if (sscanf(c, "track %d", &x) == 1) {
       robo_set_tracking(x);
     } else if (sscanf(c, "echo %d", &x) == 1) {
@@ -591,7 +572,7 @@ static void cmd_task(void *) {
       if (!x) { if (ap_on) WiFi.softAPdisconnect(true); ap_on = false; WiFi.disconnect(true); WiFi.mode(WIFI_OFF); LOGF("[wifi] desligado"); }
       else { WiFi.mode(WIFI_STA); WiFi.setSleep(false); LOGF("[wifi] ligado"); }
     } else if (!strcmp(c, "stats")) {
-      char m[200], b[640];
+      char m[360], b[860];
       robo_stats_json(m, sizeof(m));
       bool sta = WiFi.status() == WL_CONNECTED;
       snprintf(b, sizeof(b),
@@ -608,10 +589,10 @@ static void cmd_task(void *) {
 void setup() {
   link_begin();
   delay(200);
-  LOGF("Iniciando camera com reconhecimento facial...");
+  LOGF("Jaspy iniciando (%s): camera com reconhecimento facial...", BOARD_NAME);
   while (!init_camera()) delay(2000);
   camera_on = true;
-  vision_wake(VISION_IDLE_MS);  // fica acordada 20 s apos o boot e depois dorme
+  vision_wake(3000);  // so o teste do boot; depois dorme ate o PC pedir (ouviu "Jaspy")
   robo_begin();
 
   det1 = new HumanFaceDetectMSR01(0.1F, 0.5F, 10, 0.2F);
@@ -627,14 +608,15 @@ void setup() {
   // entao nada aqui espera a conexao: ela acontece em segundo plano no loop().
   WiFi.mode(WIFI_STA);
   WiFi.setSleep(false);
-  WiFi.setHostname("esp32cam");
+  WiFi.setHostname("jaspy");
   for (auto &r : WIFI_REDES) wifi_multi.addAP(r.ssid, r.pass);
   start_servers();
   robo_start_servers();
   cmd_queue = xQueueCreate(8, 64);
   xTaskCreatePinnedToCore(cmd_task, "cmd", 6144, NULL, 4, NULL, 0);
   link_start_rx(on_link_cmd);
-  LOGF("Pronto! Link USB ativo (%d baud). Wi-Fi conectando em segundo plano.", LINK_BAUD);
+  if (!wifi_enabled) WiFi.mode(WIFI_OFF);   // rede ja inicializada (servidores prontos), radio desligado
+  LOGF("Pronto! Link USB ativo. Wi-Fi %s. Camera dorme ate ouvir 'Jaspy'.", wifi_enabled ? "conectando" : "desligado (comando 'wifi 1' liga)");
 }
 
 static void start_own_ap() {
@@ -660,7 +642,7 @@ void loop() {
       if (!was_connected) {
         was_connected = true;
         wifi_tune();
-        MDNS.begin("esp32cam");
+        MDNS.begin("jaspy");
         LOGF("Wi-Fi conectado! Rede '%s'. Pagina: http://%s/", WiFi.SSID().c_str(), WiFi.localIP().toString().c_str());
       }
       if (ap_on) { stop_own_ap(); LOGF("[wifi] rede propria desligada (placa entrou em '%s')", WiFi.SSID().c_str()); }

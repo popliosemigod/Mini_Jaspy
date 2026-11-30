@@ -1,68 +1,54 @@
-# Robô ESP32-S3 com o Claude como cérebro
+# Jaspy — robô de mesa com XIAO ESP32-S3 Sense e o Claude como cérebro
 
-## Placa: XIAO ESP32-S3 Sense (padrão)
+Jaspy escuta, vê, fala e mexe o pescoço. Diga **"Jaspy… que horas são?"**, **"Jaspy… o que estou usando?"**,
+**"Jaspy… tocar música X"**, **"Jaspy… abrir vídeo X no YouTube"** ou **"Jaspy… faça uma apresentação sobre X e
+me explique como professor"**. O que a placa não consegue fazer, ela manda o computador fazer.
 
-A câmera e o microfone (PDM) já vêm **embutidos** na placa de expansão Sense: não precisam de fios.
-Só o amplificador (e, se quiser, os servos) são ligados.
+Dormindo, só o microfone fica ligado: câmera, pescoço e alto-falante só acordam quando ele ouve "Jaspy".
 
-### Ligações
+Visão completa, decisões e próximos passos: [`docs/JASPY.md`](docs/JASPY.md). App no celular (proposta):
+[`docs/APP_COMPANION.md`](docs/APP_COMPANION.md).
 
-| Módulo | Pino do módulo | Ligar em (XIAO) | Componente no caminho |
-|---|---|---|---|
-| **MAX98357A** | VIN | **5V** | C1 10 µF + C2 100 nF + C3 470 µF entre VIN e GND, colados no módulo |
-| | GND | GND | — |
-| | DIN | **D3** (GPIO 4) | R2 **33 Ω** em série |
-| | BCLK | **D4** (GPIO 5) | R3 **33 Ω** em série |
-| | LRC | **D5** (GPIO 6) | R4 **33 Ω** em série |
-| | GAIN | — | R1 **100 kΩ** do GAIN para o **VIN** (ganho 3 dB) |
-| | SD | sem ligação | (o módulo já tem o resistor que liga o amplificador) |
-| | + / − | alto-falante 4–8 Ω | fios curtos e trançados; **nunca** ligar o − no GND |
-| Servo pan (opcional) | sinal | **D0** (GPIO 1) | — |
-| Servo tilt (opcional) | sinal | **D1** (GPIO 2) | — |
-| Servos | + / − | **fonte 5 V externa**, GND em comum | 470–1000 µF perto dos servos |
+## Ligações (XIAO ESP32-S3 Sense)
 
-### Lista de componentes para o som
+| Módulo | Pino do módulo | Ligar em |
+|---|---|---|
+| **MAX98357A** (amplificador) | VIN / GND | 5 V regulado / GND |
+| | BCLK / LRC / DIN | **D8 / D9 / D10** (GPIO 7 / 8 / 9) |
+| | SD | **D2** (GPIO 3) — o firmware desliga o amplificador fora da fala (sem chiado) |
+| | GAIN | hoje 100 kΩ → GND (15 dB, o máximo). **Recomendado: deixar solto (9 dB)** |
+| | + / − | alto-falante 4–8 Ω |
+| **Servo pan** (esquerda/direita) | sinal | **D0** (GPIO 1) |
+| **Servo tilt** (cima/baixo) | sinal | **D1** (GPIO 2) |
+| Servos | + / − | saída regulada das **2 células 18650** (5–6 V), GND comum com a XIAO |
+| Microfone e câmera | — | já estão na placa Sense |
 
-| Ref. | Valor | Tipo | Para quê |
-|---|---|---|---|
-| R1 | **100 kΩ** | resistor 1/4 W | GAIN → VIN: ganho analógico de 3 dB (era 9 dB). O volume vem do digital (`SPK_VOLUME 0.5`), que usa o dobro da resolução: **menos chiado** no mesmo volume baixo |
-| R2, R3, R4 | **33 Ω** (22–47 Ω servem) | resistor 1/4 W | em série nos sinais I2S, perto da XIAO: amortecem reflexões e ruído de alta frequência |
-| C1 | **10 µF** | cerâmico X5R/X7R, ≥10 V | desacoplamento do VIN, colado nos pinos do MAX98357A |
-| C2 | **100 nF** | cerâmico | ruído de alta frequência da alimentação |
-| C3 | **470 µF** (mín. 220 µF) | eletrolítico ≥10 V | reserva de corrente para os picos do classe D: menos distorção e menos ruído chegando à XIAO |
-| FB1 (opcional) | ferrite 600 Ω @100 MHz, ≥1 A | em série no 5 V do amplificador | isola o chaveamento do amplificador do microfone e da câmera |
+- Os servos ficam **sempre entre 50° e 130°** (90° ± 40). Grave o firmware com os braços dos servos soltos,
+  espere irem para 90° e só então encaixe o pescoço olhando para a frente.
+- Capacitor de 470–1000 µF junto aos servos. Se o pescoço seguir o rosto para o lado errado, troque
+  `PAN_DIR`/`TILT_DIR` em `cam/src/robo.h`.
+- Não use cartão microSD (divide os pinos D8–D10 com o amplificador).
 
-⚠️ Se você **não** colocar o R1 (GAIN solto = 9 dB), mude `SPK_VOLUME` para `0.25f` em `cam/src/robo.h`,
-senão o som fica o dobro mais alto.
+## Instalar e rodar (Windows)
 
-Deixe o alto-falante **longe do microfone da placa Sense** e virado para o lado oposto (senão o robô se ouve).
-
-Montagem antiga (Freenove + INMP441): ver `RELATORIO_CONTINUIDADE.md` §4.1. Gravar com `pio run -e freenove_cam -t upload`.
-
-## Rodar
-
-O robô conversa com o PC **pelo cabo USB**: não precisa de hotspot nem de Wi-Fi.
-
-1. Deixe a placa ligada ao PC pelo USB.
-2. Na pasta `ponte`:
+1. Rode **`instalar.bat`** (Python, Whisper, voz, verificações). Ele cria `ponte\.env`: coloque a
+   `ELEVENLABS_API_KEY` para a voz ElevenLabs (sem chave usa a voz neural grátis do edge-tts).
+2. Grave a placa: `cd cam` e `pio run -t upload` (precisa do PlatformIO).
+3. Com a XIAO no USB-C:
 
 ```
-.venv\Scripts\python robo.py
+ponte\.venv\Scripts\python ponte\robo.py
 ```
 
-3. Espere "Pronto! Pode falar" e fale normalmente. O cérebro é o **Sonnet**, respondendo em estilo
-   telegráfico ("Brasília capital. Fácil.") para ser rápido: ~4 s para pensar, ~6 palavras por resposta.
+4. Espere "Jaspy pronto" e fale começando por **"Jaspy"**. Depois de ele responder, você tem 8 s para
+   continuar sem repetir o nome.
 
-Opções: `--texto` (digitar em vez de falar), `--modelo haiku` (mais rápido, menos esperto),
-`--whisper base` (mais rápido, entende menos), `--logs-placa`, `--autoteste "frase 1|frase 2"`.
+Opções: `--texto` (digitar), `--silencio 1.2` (responde mais rápido; padrão 2 s), `--sem-palavra` (responde a
+tudo), `--modelo sonnet` (mais esperto, mais lento), `--falar-no-pc`, `--logs-placa`, `--autoteste "Jaspy, oi|..."`.
 
-Volume do alto-falante: `SPK_VOLUME` em `cam/src/robo.h` (0.5 com o R1 de 100 kΩ = baixo, mas audível).
+Volume: "Jaspy, mais baixo / mais alto / volume 40". O teto fica em `SPK_VOLUME_MAX` (`cam/src/robo.h`).
 
-Página da câmera (opcional): na rede conhecida, o endereço aparece ao iniciar o `robo.py`. Em
-qualquer outro lugar, conecte o celular na rede **aberta "Robo-ESP32"** (a placa cria sozinha) e
-abra `http://192.168.4.1/`.
-
-Redes Wi-Fi da placa: copie `cam/src/wifi_redes_exemplo.h` para `cam/src/wifi_redes.h` e preencha.
-Esse arquivo não vai para o GitHub.
+Página da câmera (opcional): o Wi-Fi da placa vem desligado; ligue com o comando `wifi 1`. Na rede conhecida, o endereço aparece ao iniciar o `robo.py`. Em qualquer outro
+lugar, conecte o celular na rede aberta **"Jaspy-Robo"** e abra `http://192.168.4.1/`.
 
 Detalhes técnicos, medições e pendências: `RELATORIO_CONTINUIDADE.md`.

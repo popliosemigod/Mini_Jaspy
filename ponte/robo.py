@@ -1,39 +1,91 @@
 """
-Ponte PC <-> robo ESP32-S3.
+Jaspy - ponte PC <-> robo XIAO ESP32-S3 Sense.
 
-  ouvidos : microfone INMP441 da placa (porta 82)  -> Whisper (local) -> texto
-  olhos   : foto da camera da placa (/capture) + reconhecimento facial (/faces)
-  cerebro : Claude Code (`claude -p`, usa a sua conta Claude logada neste PC)
-  boca    : voz Microsoft Maria (Windows) -> alto-falante MAX98357A da placa (porta 83)
-  pescoco : servos pan/tilt (/servo, /gesture)
+  ouvidos : microfone PDM da placa (USB) -> deteccao de voz -> Whisper (local) -> texto
+            so responde quando ouve "Jaspy" (ou logo depois de ter falado: janela de conversa)
+  pensar  : silencio de 2 s -> a placa faz "Hmmm" na hora (sintetizado nela) enquanto o PC pensa
+  olhos   : foto da camera + reconhecimento facial (dono = "Mestre", outros = "Estranho")
+  cerebro : respostas locais (hora, data, volume...) -> Claude rapido (haiku) -> Claude Code com
+            ferramentas em segundo plano para tarefas abertas (instalar, criar, pesquisar...)
+  maos    : o que a placa nao faz, o PC faz: Chrome, YouTube, musica, apresentacao (acoes.py)
+  boca    : voz neural natural (ElevenLabs / edge-tts; Maria offline) -> alto-falante da placa (voz.py)
+  pescoco : servos pan/tilt, sempre entre 50 e 130 graus (o limite fica no firmware)
 
 Uso:
-  .venv\\Scripts\\python robo.py                 # conversa por voz
+  .venv\\Scripts\\python robo.py                 # conversa por voz (diga "Jaspy, que horas sao?")
   .venv\\Scripts\\python robo.py --texto         # digita no teclado em vez de falar
-  .venv\\Scripts\\python robo.py --ip 10.140.67.103 --modelo sonnet --falar-no-pc
+  .venv\\Scripts\\python robo.py --silencio 1.2  # responde mais rapido (padrao 2 s de silencio)
 """
 import argparse, base64, collections, concurrent.futures, io, json, os, queue, re, socket
-import subprocess, sys, tempfile, threading, time, urllib.request, wave
+import subprocess, sys, tempfile, threading, time, unicodedata, urllib.request, wave
 
 import numpy as np
 
-RATE = 16000       # microfone (Whisper trabalha em 16 kHz)
-SPK_RATE = 22050   # alto-falante: tem que ser igual ao SPK_RATE do firmware (cam/src/robo.h)
+import voz
+from acoes import achar_claude, Agente, Executor, respostas_locais, sem_acento
+from apresentador import Apresentador
+
+RATE = 16000
 HERE = os.path.dirname(os.path.abspath(__file__))
 
-SYSTEM_PROMPT = """Você é um robô de mesa (câmera = olhos, microfone = ouvidos, alto-falante = boca, pescoço com 2 servos).
-Fale português do Brasil em estilo TELEGRÁFICO, como robô/homem das cavernas: 3 a 10 palavras, sem artigos,
-sem conectivos, verbos simples. Ex.: "Eu ver você. Você sorrir." / "Brasília capital. Fácil." / "Não saber. Explicar?"
-Use acentos corretos (a fala vira voz). Nada de abreviações escritas ("vc", "tb"): tudo é falado em voz alta.
-Entrada: fala da pessoa (transcrita, pode ter erros) + rostos reconhecidos. Foto só quando a pergunta é visual.
-Dono = "Rapaz bonito e inteligente" (chame de "Rapaz bonito" às vezes). Desconhecido = "Creatura" (brincadeira).
-Responda SÓ uma linha: G|fala
-G = gesto do pescoço: s (sim), n (não), c (curioso), 0 (nenhum). Ex.: s|Sim. Sete vezes oito, cinquenta e seis.
+SYSTEM_PROMPT = """Voce e Jaspy, um pequeno robo de mesa. Corpo: camera (olhos), microfone (ouvidos),
+alto-falante (boca) e pescoco com dois servos. Voce roda ligado a um computador e pode mandar o computador
+fazer coisas (abrir Chrome, YouTube, musica, pesquisar, apresentar aulas, instalar programas, criar scripts).
+
+JEITO DE FALAR (obrigatorio):
+- Portugues rustico, simples e minimalista de robozinho: verbos no infinitivo, frases curtissimas,
+  sem cortesia longa. Maximo de 15 palavras na "fala".
+- Comece SEMPRE pelo vocativo informado na mensagem ("Mestre" ou "Estranho").
+- Exemplos: "Mestre, tocando Bohemian Rhapsody." / "Estranho, estar usando oculos bonito e camisa verde." /
+  "Mestre, nao ter internet. Esperar um pouco, vou tentar outra coisa."
+- Sem emojis, markdown ou listas: tudo vira voz.
+
+NUNCA diga que nao pode, nao sabe ou nao consegue. Se nao der para responder na hora, use uma acao
+(principalmente "tarefa") e diga para esperar: "Mestre, esperar. Vou trabalhar nisso."
+
+A cada mensagem voce recebe o que a pessoa falou (transcrito; pode ter pequenos erros), o vocativo e o
+reconhecimento facial; quando a pergunta e sobre o que voce ve, vem tambem uma foto da camera
+(quadrado VERDE "Mestre" = seu dono; VERMELHO "Estranho" = desconhecido).
+
+Responda SEMPRE e SOMENTE com um JSON valido, sem nada antes ou depois:
+{"fala": "...", "gesto": "nenhum", "olhar": null, "acao": null}
+- "gesto": "sim" (acenar), "nao" (balancar), "curioso" (inclinar), "centro" ou "nenhum".
+- "olhar": null, ou {"pan": 50-130, "tilt": 50-130} (90/90 = frente). Normalmente null (o pescoco segue o rosto).
+- "acao": null ou um destes:
+  {"tipo": "musica", "busca": "nome da musica e artista"}      toca no YouTube pelo Chrome
+  {"tipo": "youtube", "busca": "o que procurar"}               abre o primeiro video
+  {"tipo": "abrir", "url": "https://..."}                      abre site no Chrome
+  {"tipo": "pesquisar", "busca": "..."}                        pesquisa no Google pelo Chrome
+  {"tipo": "midia", "comando": "pausar|continuar|proxima|anterior|volume_pc_mais|volume_pc_menos"}
+  {"tipo": "volume", "valor": 0-100 | "mais" | "menos"}        volume da sua voz
+  {"tipo": "apresentacao", "tema": "...", "publico": "..."}    cria slides, abre no Chrome e voce explica como professor
+  {"tipo": "tarefa", "pedido": "descricao completa do que fazer no computador"}
+       para TUDO que nao couber acima: instalar drivers/bibliotecas, criar arquivos, pesquisar e resumir,
+       automatizar algo, aprender uma habilidade nova. O Claude Code executa em segundo plano e avisa no fim.
 """
 
 # frases que o Whisper costuma "inventar" em silencio/ruido
 HALLUCINATIONS = ["amara.org", "legendas pela comunidade", "obrigado por assistir", "inscreva-se",
                   "legenda adriana", "sous-titres", "subtitles by"]
+
+# Palavra de ativacao e como o Whisper costuma escrever "Jaspy"
+WAKE_RE = re.compile(r"\b(jaspy|jaspi|jaspe|jaspii|jaspie|jasper|jaspa|jespi|jespy|gaspi|gaspy|chaspi|jasbi|"
+                     r"jaz ?pi|jas ?pi|jas ?py|dias ?pi|jazz ?pi|jasp)\b[\s,.!?:;-]*")
+WHISPER_PROMPT = "Jaspy, que horas são? Jaspy, tocar música. Conversa em português do Brasil com o robô Jaspy."
+
+
+def tem_wake(texto):
+    return bool(WAKE_RE.search(sem_acento(texto)))
+
+
+def tirar_wake(texto):
+    """Remove o 'Jaspy' do comeco/meio da frase (preservando acentos do resto)."""
+    t = sem_acento(texto)
+    m = WAKE_RE.search(t)
+    if not m:
+        return texto.strip()
+    # sem_acento preserva o tamanho na maioria dos casos; se nao, devolve sem cortar
+    return (texto[:m.start()] + texto[m.end():]).strip(" ,.!?") if len(t) == len(texto) else texto.strip()
 
 
 def log(*a):
@@ -73,7 +125,7 @@ class Robot:
     def play(self, pcm: bytes):
         """Envia a fala por UDP (porta 83) em pacotes [seq][20 ms de PCM], num ritmo um pouco mais
         rapido que o tempo real; a placa monta um colchao de 300 ms antes de tocar."""
-        PKT = SPK_RATE * 2 // 50  # 20 ms
+        PKT = 640
         END = (0xFFFFFFFF).to_bytes(4, "little")
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
             t0 = time.time()
@@ -90,6 +142,22 @@ class Robot:
 
     def echo(self, on):
         self._try(f"/config?echo={1 if on else 0}")
+
+    def track(self, on):
+        self._try(f"/servo?track={1 if on else 0}")
+
+    def sleep_camera(self):
+        pass
+
+    # No transporte Wi-Fi (legado) a placa nao tem estes comandos pela pagina HTTP: use o USB.
+    def hmm(self, variante=-1):
+        pass
+
+    def hmm_stop(self):
+        pass
+
+    def volume(self, pct):
+        pass
 
     def _try(self, path):
         try: self.get(path)
@@ -181,7 +249,7 @@ def find_robot(ip=None):
     if ip:
         return ip if ok(ip) else None
     try:
-        h = socket.gethostbyname("esp32cam.local")
+        h = socket.gethostbyname("jaspy.local")
         if ok(h):
             return h
     except Exception:
@@ -214,23 +282,40 @@ def find_robot(ip=None):
 
 
 # ------------------------------------------------------------------ ouvidos
+
+
+# ------------------------------------------------------------------ ouvidos
 class Ears(threading.Thread):
     """Le o microfone da placa (USB ou UDP) e separa as frases por deteccao de voz.
-    on_speech_start() e chamado assim que a voz comeca (o robo acorda a camera nessa hora)."""
+
+    - on_speech_start(): a voz comecou (so log; a camera NAO acorda por qualquer som, so com "Jaspy")
+    - depois de `early` s de silencio, a frase ja vai sendo transcrita "por garantia" (speculate)
+    - depois de `silence` s de silencio (padrao 2 s) a frase fecha e vai para out_q como
+      (pcm, instante_do_fim, especulacao). Se a pessoa voltar a falar antes, a especulacao e descartada.
+    Enquanto o robo fala/pensa o microfone fica mudo (a placa tambem zera o audio)."""
 
     FRAME = 480  # 30 ms
 
-    def __init__(self, robot, out_q, show_level=False, on_speech_start=None):
+    def __init__(self, robot, out_q, silence=2.0, early=0.7, speculate=None, show_level=False, on_speech_start=None):
         super().__init__(daemon=True)
         self.robot, self.out_q, self.show_level = robot, out_q, show_level
+        self.silence_frames = max(int(silence / 0.03), 10)
+        self.early_frames = min(max(int(early / 0.03), 5), self.silence_frames)
+        self.speculate = speculate or (lambda pcm: None)
         self.on_speech_start = on_speech_start or (lambda: None)
         self.muted_until = 0.0
-        self.muted = False
+        self._mute_count = 0
+        self._lock = threading.Lock()
+
+    @property
+    def muted(self):
+        return self._mute_count > 0
 
     def mute(self, on):
-        self.muted = on
-        if not on:
-            self.muted_until = time.time() + 0.4
+        with self._lock:
+            self._mute_count = self._mute_count + 1 if on else max(self._mute_count - 1, 0)
+            if not on and self._mute_count == 0:
+                self.muted_until = time.time() + 0.6   # eco do fim da propria fala
 
     def run(self):
         while True:
@@ -242,14 +327,12 @@ class Ears(threading.Thread):
                 time.sleep(2)
 
     def _listen(self, chunks):
-        # Detector de voz por energia com ruido de fundo MEDIDO (o INMP441 com o ganho atual tem
-        # ruido ~2000 de RMS; um valor fixo fazia o detector achar que havia fala o tempo todo).
         buf = b""
         calib = []                                  # primeiros ~0,6 s: mede o ruido
         noise = None
         hist = collections.deque(maxlen=200)        # ultimos 6 s de RMS (recalibracao)
         pre = collections.deque(maxlen=17)          # 500 ms antes da fala (nao corta a 1a silaba)
-        speech, active, loud, quiet = [], False, 0, 0
+        speech, active, loud, quiet, spec = [], False, 0, 0, None
         last_show = 0
         for data in chunks:
             buf += data
@@ -257,13 +340,12 @@ class Ears(threading.Thread):
                 fr = np.frombuffer(buf[: self.FRAME * 2], dtype=np.int16)
                 buf = buf[self.FRAME * 2:]
                 if self.muted or time.time() < self.muted_until:
-                    speech, active, loud, quiet = [], False, 0, 0
+                    speech, active, loud, quiet, spec = [], False, 0, 0, None
                     pre.clear()
                     continue
-                f32 = fr.astype(np.float32)
-                rms = float(np.std(f32))  # sem o nivel medio (DC) do trecho
+                rms = float(np.std(fr.astype(np.float32)))
                 if rms < 1.0:
-                    continue  # silencio digital (pacote perdido / mic mudo): nao conta para o ruido
+                    continue  # silencio digital (pacote perdido / mic mudo)
                 hist.append(rms)
                 if noise is None:
                     calib.append(rms)
@@ -278,46 +360,52 @@ class Ears(threading.Thread):
                 start_thr = max(noise * 2.5, 150)
                 stop_thr = max(noise * 1.7, 100)
                 if not active:
-                    noise = 0.98 * noise + 0.02 * min(rms, start_thr)  # acompanha o ambiente devagar
+                    noise = 0.98 * noise + 0.02 * min(rms, start_thr)
                     pre.append(fr)
                     loud = loud + 1 if rms > start_thr else 0
                     if loud >= 3:
-                        active, speech, quiet = True, list(pre), 0
+                        active, speech, quiet, spec = True, list(pre), 0, None
                         log(f"[ouvidos] voz detectada (nivel {rms:.0f}, ruido {noise:.0f})")
                         try:
                             self.on_speech_start()
                         except Exception:
                             pass
+                    continue
+                speech.append(fr)
+                if rms < stop_thr:
+                    quiet += 1
                 else:
-                    speech.append(fr)
-                    quiet = quiet + 1 if rms < stop_thr else 0
-                    dur = len(speech) * 0.03
-                    if quiet >= 23 or dur > 12:  # 0,7 s de silencio ou 12 s de fala
-                        if dur > 12:  # ficou "preso": provavelmente o ruido mudou -> recalibra
-                            noise = max(float(np.percentile(hist, 20)), 50.0)
-                            log(f"[ouvidos] recalibrando ruido de fundo: {noise:.0f}")
-                        if dur - quiet * 0.03 >= 0.5:
-                            self.out_q.put((np.concatenate(speech), time.time()))
-                        active, speech, loud, quiet = False, [], 0, 0
-                        pre.clear()
+                    quiet, spec = 0, None          # voltou a falar: especulacao antiga nao vale
+                dur = len(speech) * 0.03
+                voiced = dur - quiet * 0.03
+                if quiet == self.early_frames and spec is None and voiced >= 0.5:
+                    spec = self.speculate(np.concatenate(speech))
+                if quiet >= self.silence_frames or dur > 15:
+                    if dur > 15:
+                        noise = max(float(np.percentile(hist, 20)), 50.0)
+                        log(f"[ouvidos] recalibrando ruido de fundo: {noise:.0f}")
+                    if voiced >= 0.5:
+                        pcm = np.concatenate(speech)
+                        self.out_q.put((pcm, time.time(), spec or self.speculate(pcm)))
+                    active, speech, loud, quiet, spec = False, [], 0, 0, None
+                    pre.clear()
 
 
 class Transcriber:
-    def __init__(self, size):
+    def __init__(self, size, threads=4):
         from faster_whisper import WhisperModel
         log(f"[ouvidos] carregando Whisper '{size}' (na primeira vez ele e baixado)...")
-        self.model = WhisperModel(size, device="cpu", compute_type="int8", cpu_threads=4,
+        self.model = WhisperModel(size, device="cpu", compute_type="int8", cpu_threads=threads,
                                   download_root=os.path.join(HERE, "modelos"))
-        log("[ouvidos] Whisper pronto")
+        log(f"[ouvidos] Whisper '{size}' pronto")
 
     def __call__(self, pcm):
         a = pcm.astype(np.float32) / 32768.0
         peak = float(np.max(np.abs(a))) or 1.0
         a = a * (0.9 / peak)
-        # temperatura fixa (sem re-decodificar) + sem timestamps + contexto generico: ~5 s no i5-1235U
         segs, _ = self.model.transcribe(a, language="pt", beam_size=1, vad_filter=False, temperature=0.0,
                                         without_timestamps=True, condition_on_previous_text=False,
-                                        initial_prompt="Conversa informal em português do Brasil com um robô de mesa.")
+                                        initial_prompt=WHISPER_PROMPT)
         text = " ".join(s.text.strip() for s in segs if s.no_speech_prob < 0.6 and s.avg_logprob > -1.0).strip()
         if any(h in text.lower() for h in HALLUCINATIONS):
             return ""
@@ -326,64 +414,64 @@ class Transcriber:
 
 # ------------------------------------------------------------------ cerebro
 class Brain:
+    RESTART_EVERY = 30   # turnos: o contexto do processo persistente cresce sem parar
+
     def __init__(self, model):
         self.model = model
         self.proc = None
-        self.lock = threading.Lock()  # uma pergunta por vez no processo do Claude
-
-    def warmup(self):
-        """A 1a resposta do Sonnet demora ~15 s (frio). Faz uma pergunta boba em segundo plano ao iniciar."""
-        def run():
-            t = time.time()
-            self.ask("(teste de inicialização: responda só 0|ok)", None, None)
-            log(f"[cerebro] aquecido em {time.time() - t:.1f}s")
-        threading.Thread(target=run, daemon=True).start()
+        self.turns = 0
+        self.lock = threading.Lock()
 
     def _start(self):
-        cmd = ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+        cmd = [achar_claude(), "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
                "--tools", "", "--no-session-persistence", "--model", self.model, "--system-prompt", SYSTEM_PROMPT]
         self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                      text=True, encoding="utf-8", cwd=HERE)
+        self.turns = 0
         log(f"[cerebro] Claude ({self.model}) iniciado")
 
-    def ask(self, heard, jpeg, faces):
+    def ask(self, heard, voc, jpeg, faces, extra=""):
         with self.lock:
-            return self._ask(heard, jpeg, faces)
-
-    def _ask(self, heard, jpeg, faces):
-        if self.proc is None or self.proc.poll() is not None:
-            self._start()
-        if faces and faces.get("list"):
-            who = ", ".join(f"{f['name']} ({round(f['sim'] * 100)}%)" for f in faces["list"])
-        else:
-            who = "nenhum"
-        send_photo = bool(jpeg) and is_visual(heard)
-        text = f'"{heard}" | rostos: {who}' + ("" if send_photo else " | sem foto")
-        content = []
-        if send_photo:
-            content.append({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
-                                                        "data": base64.b64encode(jpeg).decode()}})
-        content.append({"type": "text", "text": text})
-        msg = {"type": "user", "message": {"role": "user", "content": content}}
-        try:
-            self.proc.stdin.write(json.dumps(msg) + "\n")
-            self.proc.stdin.flush()
-            for line in self.proc.stdout:
-                try:
-                    j = json.loads(line)
-                except ValueError:
-                    continue
-                if j.get("type") == "result":
-                    return parse_reply(j.get("result") or "")
-        except Exception as e:
-            log("[cerebro] erro:", e)
-        self.proc = None  # reinicia na proxima
-        return {"fala": "Cerebro travar. Repetir?", "gesto": "nenhum", "olhar": None}
+            if self.proc is None or self.proc.poll() is not None or self.turns >= self.RESTART_EVERY:
+                if self.proc and self.proc.poll() is None:
+                    self.proc.kill()
+                self._start()
+            self.turns += 1
+            if faces and faces.get("list"):
+                who = ", ".join(f"{f['name']} ({round(f['sim'] * 100)}%)" for f in faces["list"])
+            else:
+                who = "nenhum rosto visivel"
+            send_photo = bool(jpeg) and is_visual(heard)
+            text = (f'A pessoa disse: "{heard}"\nVocativo: {voc}\nReconhecimento facial agora: {who}.\n'
+                    f"Agora: {time.strftime('%A %d/%m/%Y %H:%M')}.{extra}")
+            if not send_photo:
+                text += "\n(Sem foto nesta mensagem. Nao comente sobre a camera.)"
+            content = []
+            if send_photo:
+                content.append({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
+                                                            "data": base64.b64encode(jpeg).decode()}})
+            content.append({"type": "text", "text": text})
+            msg = {"type": "user", "message": {"role": "user", "content": content}}
+            try:
+                self.proc.stdin.write(json.dumps(msg) + "\n")
+                self.proc.stdin.flush()
+                for line in self.proc.stdout:
+                    try:
+                        j = json.loads(line)
+                    except ValueError:
+                        continue
+                    if j.get("type") == "result":
+                        return parse_reply(j.get("result") or "", voc)
+            except Exception as e:
+                log("[cerebro] erro:", e)
+            self.proc = None  # reinicia na proxima
+            return {"fala": f"{voc}, cerebro travar. Repetir, por favor.", "gesto": "nenhum", "olhar": None, "acao": None}
 
 
 VISUAL_WORDS = ("ve", "vê", "ver", "vendo", "enxerg", "olha", "camera", "câmera", "quem", "rosto", "cara",
                 "mostr", "segurando", "na mao", "na mão", "cor", "aqui", "isso", "isto", "foto", "imagem",
-                "pareço", "pareco", "estou", "bonito", "roupa", "camisa", "oculos", "óculos", "cabelo", "luz")
+                "pareço", "pareco", "estou", "usando", "vestindo", "bonito", "roupa", "camisa", "oculos",
+                "óculos", "cabelo", "luz")
 
 
 def is_visual(text):
@@ -391,26 +479,8 @@ def is_visual(text):
     return any(w in t for w in VISUAL_WORDS)
 
 
-GESTOS = {"s": "sim", "n": "nao", "c": "curioso", "0": "nenhum", "-": "nenhum", "x": "nenhum"}
-
-# Abreviacoes que a voz leria letra por letra ("vc" -> "ve ce"): expandidas antes de falar.
-ABREV = {"vc": "você", "vcs": "vocês", "tb": "também", "tbm": "também", "pq": "porque", "q": "que",
-         "td": "tudo", "blz": "beleza", "msm": "mesmo", "hj": "hoje", "cmg": "comigo", "ctg": "contigo",
-         "mt": "muito", "mto": "muito", "obg": "obrigado", "vlw": "valeu", "kd": "cadê", "ngm": "ninguém",
-         "nd": "nada", "dps": "depois", "agr": "agora", "tlg": "tá ligado", "fds": "fim de semana"}
-
-
-def expand(text):
-    return re.sub(r"\b(" + "|".join(sorted(ABREV, key=len, reverse=True)) + r")\b",
-                  lambda m: ABREV[m.group(1).lower()], text, flags=re.I)
-
-
-def parse_reply(txt):
-    t = txt.strip().strip("`").strip()
-    m = re.match(r"^([sncx0-])\s*\|\s*(.+)$", t, re.S | re.I)   # formato novo: G|fala
-    if m:
-        return {"fala": expand(m.group(2).strip()), "gesto": GESTOS[m.group(1).lower()], "olhar": None}
-    m = re.search(r"\{.*\}", txt, re.S)                           # compativel com o formato JSON antigo
+def parse_reply(txt, voc="Mestre"):
+    m = re.search(r"\{.*\}", txt, re.S)
     if m:
         try:
             j = json.loads(m.group(0))
@@ -418,71 +488,86 @@ def parse_reply(txt):
                 return j
         except ValueError:
             pass
-    return {"fala": expand(t), "gesto": "nenhum", "olhar": None}
+    # nao veio JSON: fala o texto, mas sem virar discurso
+    return {"fala": (txt.strip() or f"{voc}, pensar e nao achar resposta.")[:200], "gesto": "nenhum",
+            "olhar": None, "acao": None}
+
+
+_net = {"ok": True, "t": 0.0}
+
+
+def internet_ok():
+    """Teste rapido (cache de 20 s): o Claude e as vozes neurais precisam de internet."""
+    if time.time() - _net["t"] < 20:
+        return _net["ok"]
+    try:
+        socket.create_connection(("api.anthropic.com", 443), timeout=1.5).close()
+        _net["ok"] = True
+    except OSError:
+        _net["ok"] = False
+    _net["t"] = time.time()
+    return _net["ok"]
 
 
 # ------------------------------------------------------------------ boca
-TTS_PS = r"""
-$ErrorActionPreference = 'Stop'
-Add-Type -AssemblyName System.Speech
-$t = [IO.File]::ReadAllText($args[0], [Text.Encoding]::UTF8)
-$s = New-Object System.Speech.Synthesis.SpeechSynthesizer
-try { $s.SelectVoice('Microsoft Maria Desktop') } catch {}
-$s.Rate = [int]$args[2]
-$f = New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo([int]$args[3], [System.Speech.AudioFormat.AudioBitsPerSample]::Sixteen, [System.Speech.AudioFormat.AudioChannel]::Mono)
-$s.SetOutputToWaveFile($args[1], $f)
-$s.Speak($t)
-$s.Dispose()
-"""
+class Mouth:
+    """Uma fala por vez (conversa, aula e avisos do agente disputam o alto-falante)."""
+
+    def __init__(self, robot, ears, on_pc=False, gain=1.0):
+        self.robot, self.ears, self.on_pc, self.gain = robot, ears, on_pc, gain
+        self.lock = threading.Lock()
+        self.last_end = 0.0
+
+    def say(self, text):
+        if not text:
+            return
+        with self.lock:
+            try:
+                pcm, eng = voz.synthesize(text)
+            except Exception as e:
+                log("[boca] sem voz:", e)
+                return
+            if self.gain != 1.0:
+                a = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) * self.gain
+                pcm = np.clip(a, -32768, 32767).astype(np.int16).tobytes()
+            dur = len(pcm) / 2 / RATE
+            if self.ears: self.ears.mute(True)
+            try:
+                if self.on_pc or self.robot is None:
+                    import winsound
+                    winsound.PlaySound(voz.to_wav(pcm, os.path.join(tempfile.gettempdir(), "jaspy_fala.wav")),
+                                       winsound.SND_FILENAME)
+                else:
+                    self.robot.play(pcm)
+                    self.robot.wait_silence(dur + 3)
+            except Exception as e:
+                log("[boca] erro ao tocar:", e)
+            finally:
+                if self.ears: self.ears.mute(False)
+                self.last_end = time.time()
 
 
-def synthesize(text, rate=1):
-    d = tempfile.mkdtemp(prefix="robo_tts_")
-    tf, wf, pf = (os.path.join(d, n) for n in ("fala.txt", "fala.wav", "tts.ps1"))
-    with open(tf, "w", encoding="utf-8") as f:
-        f.write(text)
-    with open(pf, "w", encoding="utf-8-sig") as f:
-        f.write(TTS_PS)
-    subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", pf, tf, wf, str(rate),
-                    str(SPK_RATE)],
-                   check=True, capture_output=True)
-    with wave.open(wf) as w:
-        pcm = w.readframes(w.getnframes())
-    pcm = trim_silence(pcm)
-    with wave.open(wf, "wb") as w:  # o WAV (usado no --falar-no-pc) fica igual ao que vai para a placa
-        w.setnchannels(1); w.setsampwidth(2); w.setframerate(SPK_RATE); w.writeframes(pcm)
-    return pcm, wf
+class Thinking:
+    """'Hmmm' enquanto pensa: um na hora do silencio e outros a cada ~5 s se demorar (no maximo 3)."""
 
+    def __init__(self, robot):
+        self.robot = robot
+        self._stop = threading.Event()
 
-def trim_silence(pcm, thr=300, margin_s=0.06):
-    """A voz do Windows coloca ~0,5-1 s de silencio no comeco e no fim: corta (deixa 60 ms de folga)."""
-    a = np.frombuffer(pcm, dtype=np.int16)
-    loud = np.flatnonzero(np.abs(a) > thr)
-    if len(loud) == 0:
-        return pcm
-    m = int(margin_s * SPK_RATE)
-    return a[max(0, loud[0] - m): min(len(a), loud[-1] + m)].tobytes()
+    def start(self):
+        self._stop.clear()
+        if self.robot:
+            self.robot.hmm()
+            threading.Thread(target=self._loop, daemon=True).start()
 
+    def _loop(self):
+        for _ in range(3):
+            if self._stop.wait(5.0):
+                return
+            self.robot.hmm()
 
-def speak(robot, ears, text, volume, on_pc):
-    if not text:
-        return
-    pcm, wf = synthesize(text)
-    a = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) * volume
-    pcm = np.clip(a, -32768, 32767).astype(np.int16).tobytes()
-    dur = len(pcm) / 2 / SPK_RATE
-    if ears: ears.mute(True)
-    try:
-        if on_pc or robot is None:
-            import winsound
-            winsound.PlaySound(wf, winsound.SND_FILENAME)
-        else:
-            robot.play(pcm)
-            robot.wait_silence(dur + 3)
-    except Exception as e:
-        log("[boca] erro ao tocar:", e)
-    finally:
-        if ears: ears.mute(False)
+    def stop(self):
+        self._stop.set()
 
 
 # ------------------------------------------------------------------ principal
@@ -492,7 +577,7 @@ def look_and_gesture(robot, r):
         robot.gesture(g)
     o = r.get("olhar")
     if isinstance(o, dict) and "pan" in o and "tilt" in o:
-        robot.look(o["pan"], o["tilt"])
+        robot.look(o["pan"], o["tilt"])   # a placa limita a 50..130
 
 
 def autotest_thread(robot, phrases, idle_ev, results):
@@ -505,10 +590,10 @@ def autotest_thread(robot, phrases, idle_ev, results):
         time.sleep(1.5)
         idle_ev.clear()
         log(f"[autoteste] tocando a frase: \"{ph}\"")
-        pcm, _ = synthesize(ph)
+        pcm, _ = voz.synthesize(ph)
         results.append({"frase": ph})
         robot.play(pcm)
-        robot.wait_silence(len(pcm) / 2 / SPK_RATE + 3)
+        robot.wait_silence(len(pcm) / 2 / RATE + 3)
         if not idle_ev.wait(90):
             log("[autoteste] robo nao respondeu em 90 s")
             idle_ev.set()
@@ -526,19 +611,100 @@ def high_priority():
         pass
 
 
+class Who:
+    """Decide o vocativo: "Mestre" se o dono foi reconhecido ha pouco, senao "Estranho"."""
+
+    def __init__(self, memoria_s=60):
+        self.memoria_s = memoria_s
+        self.master_seen = 0.0
+
+    def update(self, faces):
+        for f in (faces or {}).get("list", []) or []:
+            if f.get("name") == "Mestre":
+                self.master_seen = time.time()
+
+    def vocativo(self, faces):
+        self.update(faces)
+        return "Mestre" if time.time() - self.master_seen < self.memoria_s else "Estranho"
+
+
+class Estado:
+    """Maquina de estados do Jaspy, pensada para nao sobrecarregar o corpo.
+
+      DORMINDO  so o microfone (prioridade unica: ouvir "Jaspy"). Camera dormindo, pescoco parado e
+                solto (sem PWM), amplificador desligado, Wi-Fi desligado. Som sem "Jaspy" = ignorado.
+      ATENTO    ouviu "Jaspy": acorda a camera (rosto/vocativo), pescoco passa a seguir o rosto, "Hmmm".
+      FALANDO   alto-falante ligado, microfone mudo.
+      CONVERSA  janela de alguns segundos para continuar sem repetir "Jaspy". Acabou -> DORMINDO.
+    """
+
+    def __init__(self, robot, janela, ocupado=lambda: False):
+        self.robot, self.janela, self.ocupado = robot, janela, ocupado
+        self.nome = "DORMINDO"
+        self.ate = 0.0
+        self.lock = threading.Lock()
+        threading.Thread(target=self._relogio, daemon=True).start()
+
+    def _ir(self, nome):
+        if nome != self.nome:
+            log(f"[estado] {self.nome} -> {nome}")
+            self.nome = nome
+
+    def acordar(self):
+        """Ouviu 'Jaspy': puxa os outros componentes."""
+        with self.lock:
+            self._ir("ATENTO")
+            if self.robot:
+                self.robot.wake(8000)      # camera acorda ja (0,75 s), em paralelo com a transcricao
+                self.robot.track(True)
+
+    def falando(self):
+        with self.lock:
+            self._ir("FALANDO")
+
+    def conversa(self):
+        with self.lock:
+            self._ir("CONVERSA")
+            self.ate = time.time() + self.janela
+            if self.robot:
+                self.robot.wake(int(self.janela * 1000))   # camera fica so durante a janela
+
+    def em_conversa(self):
+        return self.nome in ("ATENTO", "FALANDO") or time.time() < self.ate
+
+    def dormir(self):
+        with self.lock:
+            if self.nome == "DORMINDO":
+                return
+            self._ir("DORMINDO")
+            if self.robot:
+                self.robot.track(False)
+                self.robot.gesture("centro")   # volta para a frente; o firmware solta o servo em 1,5 s
+
+    def _relogio(self):
+        while True:
+            time.sleep(0.5)
+            if self.nome == "CONVERSA" and time.time() > self.ate and not self.ocupado():
+                self.dormir()
+
+
 def main():
     high_priority()
-    ap = argparse.ArgumentParser(description="Robo ESP32-S3 com o Claude como cerebro")
+    ap = argparse.ArgumentParser(description="Jaspy - robo XIAO ESP32-S3 Sense com o Claude como cerebro")
     ap.add_argument("--transporte", default="usb", choices=["usb", "wifi"],
                     help="usb (padrao, cabo USB - recomendado) ou wifi (UDP/HTTP pela rede)")
-    ap.add_argument("--porta", help="porta USB da placa (padrao: detecta o CH343)")
+    ap.add_argument("--porta", help="porta USB da placa (padrao: detecta a XIAO ou o CH343)")
     ap.add_argument("--ip", help="IP da placa (so no transporte wifi; padrao: procura sozinho)")
-    ap.add_argument("--modelo", default="sonnet", help="modelo do Claude: sonnet (padrao), haiku (mais rapido), opus")
+    ap.add_argument("--modelo", default="haiku", help="modelo das respostas rapidas: haiku (padrao), sonnet, opus")
+    ap.add_argument("--modelo-agente", default="sonnet", help="modelo das tarefas em segundo plano")
     ap.add_argument("--whisper", default="small", help="tamanho do Whisper: base, small, medium")
+    ap.add_argument("--silencio", type=float, default=2.0, help="segundos de silencio que encerram a frase (padrao 2)")
+    ap.add_argument("--sem-palavra", action="store_true", help="responder a tudo, sem precisar dizer 'Jaspy'")
+    ap.add_argument("--janela", type=float, default=8.0,
+                    help="segundos apos o Jaspy falar em que nao precisa dizer 'Jaspy' de novo")
     ap.add_argument("--texto", action="store_true", help="digitar em vez de falar no microfone")
     ap.add_argument("--falar-no-pc", action="store_true", help="tocar a voz no alto-falante do PC")
-    ap.add_argument("--volume", type=float, default=1.0,
-                    help="ganho extra no PC (0.1 a 1.0); o volume base fica em SPK_VOLUME no firmware")
+    ap.add_argument("--volume", type=float, default=1.0, help="ganho extra no PC (0.1 a 1.0)")
     ap.add_argument("--nivel", action="store_true", help="mostra o nivel do microfone (para calibrar)")
     ap.add_argument("--logs-placa", action="store_true", help="mostra os logs da placa (so USB)")
     ap.add_argument("--salvar-audio", action="store_true", help="salva cada fala ouvida em ponte/gravacoes/")
@@ -552,18 +718,14 @@ def main():
             robot = UsbRobot(args.porta, on_log=(lambda t: log("[placa]", t)) if args.logs_placa else None)
             st = robot.stats(3)
             if st is None:
-                log(f"Porta {robot.port} aberta, mas a placa nao respondeu. Ela esta com o firmware novo?")
+                log(f"Porta {robot.port} aberta, mas a placa nao respondeu. Ela esta com o firmware do Jaspy?")
                 sys.exit(1)
-            log(f"Placa conectada pelo USB ({robot.port}). O robo funciona pelo cabo; o Wi-Fi so serve a pagina da camera.")
+            log(f"Placa '{st.get('placa', '?')}' conectada pelo USB ({robot.port}). "
+                f"Volume {st.get('volume', '?')}% (teto {st.get('volume_max', '?')}%).")
             if st.get("wifi"):
                 log(f"  Pagina da camera: http://{st.get('ip')}/  (rede '{st.get('rede', '')}')")
             elif st.get("ap"):
-                senha = st.get("ap_senha") or ""
-                log(f"  Pagina da camera: conecte o celular na rede '{st.get('ap_rede')}' "
-                    f"({'senha ' + repr(senha) if senha else 'aberta, sem senha'}) e abra http://{st.get('ap_ip')}/")
-            else:
-                log("  Pagina da camera: procurando rede Wi-Fi; se nao achar nenhuma conhecida em ~30 s, a placa "
-                    "cria a rede propria aberta 'Robo-ESP32' (sem senha) -> http://192.168.4.1/")
+                log(f"  Pagina da camera: rede '{st.get('ap_rede')}' -> http://{st.get('ap_ip')}/")
         except SystemExit:
             raise
         except Exception as e:
@@ -576,25 +738,45 @@ def main():
         if robot:
             log(f"Placa encontrada em http://{host}/")
         else:
-            log("Placa NAO encontrada.")
-            log("  " + pc_network_hint())
-            log("  O PC precisa estar na MESMA rede Wi-Fi da placa (ou use o padrao: --transporte usb).")
+            log("Placa NAO encontrada.  " + pc_network_hint())
             if not args.texto:
                 sys.exit(1)
             log("Seguindo so com teclado + voz no PC (sem camera).")
 
     heard_q = queue.Queue()
     ears = None
-    stt = None
+    pool = concurrent.futures.ThreadPoolExecutor(2)
+    wake_on = not args.sem_palavra
     if not args.texto:
         stt = Transcriber(args.whisper)
-        ears = Ears(robot, heard_q, args.nivel, on_speech_start=lambda: robot.wake(20000))
+        stt_wake = Transcriber("tiny", threads=2) if wake_on else None   # checagem rapida do "Jaspy"
+
+        def speculate(pcm):
+            return {"text": pool.submit(stt, pcm),
+                    "wake": pool.submit(lambda: tem_wake(stt_wake(pcm[: RATE * 3]))) if stt_wake else None}
+
+        ears = Ears(robot, heard_q, silence=args.silencio, speculate=speculate, show_level=args.nivel)
         ears.start()
 
+    on_pc = args.falar_no_pc or robot is None
+    mouth = Mouth(robot, ears, on_pc, args.volume)
     brain = Brain(args.modelo)
     brain._start()
-    brain.warmup()
-    on_pc = args.falar_no_pc or robot is None
+    who = Who()
+    think = Thinking(robot if not on_pc else None)
+    apresentador = None
+    estado = Estado(robot, args.janela, ocupado=lambda: bool(apresentador and apresentador.rodando))
+
+    def falar(texto):
+        estado.falando()
+        mouth.say(texto)
+        estado.conversa()
+
+    agente = Agente(lambda fala: falar(fala), args.modelo_agente)
+    apresentador = Apresentador(falar, args.modelo_agente)
+    if robot:
+        robot.track(False)   # comeca dormindo: pescoco parado, camera dormindo
+    executor = Executor(robot, falar, agente, apresentador)
 
     idle_ev = threading.Event(); idle_ev.set()
     auto_results = []
@@ -603,56 +785,88 @@ def main():
                          args=(robot, [p.strip() for p in args.autoteste.split("|") if p.strip()],
                                idle_ev, auto_results)).start()
 
-    log("Pronto! " + ("Digite e aperte Enter (Ctrl+C sai)." if args.texto else "Pode falar (Ctrl+C sai)."))
+    log("Pronto! " + ("Digite e aperte Enter (Ctrl+C sai)." if args.texto
+                      else ("Diga \"Jaspy, ...\" (Ctrl+C sai)." if wake_on else "Pode falar (Ctrl+C sai).")))
+    if not args.texto:
+        falar("Jaspy pronto.")
     while True:
         seen = {}
-        th = None
         try:
             if args.texto:
                 heard = input("\nvoce> ").strip()
                 t_end = time.time()
+                woke = True
             else:
                 while True:
                     try:
-                        pcm, t_end = heard_q.get(timeout=1)
+                        pcm, t_end, spec = heard_q.get(timeout=1)
                         break
                     except queue.Empty:
                         if auto_results and auto_results[-1] is None:
                             raise KeyboardInterrupt
                 idle_ev.clear()
-                # foto e rostos em paralelo com a transcricao (a camera ja acordou quando a voz comecou)
-                th = threading.Thread(target=lambda: seen.update(
-                    jpeg=robot.capture() if robot else None, faces=robot.status() if robot else None))
-                th.start()
+                in_window = estado.em_conversa() or apresentador.rodando
+                # "Jaspy" ouvido? (checagem rapida, ja rodando desde o inicio do silencio)
+                woke = (not wake_on) or in_window
+                if not woke and spec.get("wake") is not None:
+                    try:
+                        woke = spec["wake"].result(timeout=1.5)
+                    except Exception:
+                        woke = False
+                if woke:
+                    estado.acordar()       # camera + pescoco so agora
+                    think.start()          # "Hmmm" na placa ja no fim do silencio
                 if args.salvar_audio:
                     os.makedirs(os.path.join(HERE, "gravacoes"), exist_ok=True)
                     with wave.open(os.path.join(HERE, "gravacoes", time.strftime("%H%M%S") + ".wav"), "wb") as w:
                         w.setnchannels(1); w.setsampwidth(2); w.setframerate(RATE); w.writeframes(pcm.tobytes())
                 t = time.time()
-                heard = stt(pcm)
+                heard = spec["text"].result()
                 if args.nivel: print()
-                log(f"[ouvidos] ({time.time() - t:.1f}s) \"{heard}\"")
+                log(f"[ouvidos] ({time.time() - t:.1f}s de espera) \"{heard}\"")
+                if heard and not woke and tem_wake(heard):
+                    woke = True; estado.acordar(); think.start()   # o checador rapido errou, o Whisper grande ouviu
         except (KeyboardInterrupt, EOFError):
             break
-        if not heard:
-            idle_ev.set()
+        if not heard or not woke:
+            if heard:
+                log("[ouvidos] sem 'Jaspy': ignorando (camera e servos continuam dormindo)")
+            think.stop(); idle_ev.set()
             continue
-        if th is None:
-            seen = {"jpeg": robot.capture() if robot else None, "faces": robot.status() if robot else None}
-        else:
-            th.join(10)
+        pedido = tirar_wake(heard) if wake_on else heard
+        if args.texto:
+            estado.acordar()
+        # foto (JPEG) so quando a pergunta e sobre o que ele ve; senao, so o resumo dos rostos (vocativo)
+        if robot:
+            seen = {"faces": robot.status()}
+            if is_visual(pedido):
+                seen["jpeg"] = robot.capture()
+        voc = who.vocativo(seen.get("faces"))
         t_stt = time.time()
-        r = brain.ask(heard, seen.get("jpeg"), seen.get("faces"))
+        if not pedido:
+            r = {"fala": f"{voc}, sim?", "gesto": "curioso"}          # so chamou "Jaspy"
+        else:
+            r = respostas_locais(pedido, voc)
+            if r is None and not internet_ok():
+                r = {"fala": f"{voc}, nao ter internet. Nao poder fazer agora. Esperar um pouco, vou tentar outra coisa.",
+                     "gesto": "nao"}
+            if r is None:
+                r = brain.ask(pedido, voc, seen.get("jpeg"), seen.get("faces"),
+                              extra=" (Aula em andamento.)" if apresentador.rodando else "")
         t_brain = time.time()
+        think.stop()
         log(f"[cerebro] ({t_brain - t_stt:.1f}s) {json.dumps(r, ensure_ascii=False)}")
         if robot:
             look_and_gesture(robot, r)
-        log(f"[tempo] fim da fala -> inicio da resposta: {time.time() - t_end:.1f}s "
+        log(f"[tempo] fim da fala -> resposta: {time.time() - t_end:.1f}s "
             f"(ouvir+foto {t_stt - t_end:.1f}s, pensar {t_brain - t_stt:.1f}s)")
         if auto_results and auto_results[-1] is not None:
             auto_results[-1].update(ouviu=heard, resposta=r.get("fala", ""), latencia=round(time.time() - t_end, 1),
                                     foto=bool(seen.get("jpeg")))
-        speak(robot, ears, r.get("fala", ""), args.volume, on_pc)
+        acao = r.get("acao")
+        if acao:
+            executor.executar(acao, voc)   # Chrome/YouTube abrem enquanto ele fala
+        falar(r.get("fala", ""))
         idle_ev.set()
 
     if auto_results:

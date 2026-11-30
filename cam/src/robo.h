@@ -1,58 +1,51 @@
 #pragma once
 #include <Arduino.h>
+#include "placa.h"   // mapa de pinos (XIAO ESP32-S3 Sense por padrao)
 
-#if defined(PLACA_XIAO_SENSE)
-// ---------- XIAO ESP32-S3 Sense ----------
-// Microfone PDM embutido na placa de expansao Sense (MSM261D3526H1CPM): CLK GPIO42, DATA GPIO41.
-#define MIC_PDM  1
-#define MIC_PDM_CLK  42
-#define MIC_PDM_DATA 41
-#define MIC_GAIN     4.0f      // ganho digital do PDM (o sinal dele sai baixo); ajuste com robo.py --nivel
-// Amplificador MAX98357A (I2S1) nos pinos D3/D4/D5 da XIAO
-#define SPK_DIN  4    // D3
-#define SPK_BCLK 5    // D4
-#define SPK_LRC  6    // D5
-// Servos do pescoco (opcionais)
-#define SERVO_PAN_PIN  1    // D0
-#define SERVO_TILT_PIN 2    // D1
-#else
-// ---------- Freenove ESP32-S3 WROOM CAM (montagem antiga) ----------
-// Microfone INMP441 (I2S0)
-#define MIC_PDM  0
-#define MIC_SCK  41
-#define MIC_WS   42
-#define MIC_SD   1
-#define MIC_GAIN 1.0f
-// Amplificador MAX98357A (I2S1)
-#define SPK_BCLK 47
-#define SPK_LRC  21
-#define SPK_DIN  14
-// Servos do pescoco
-#define SERVO_PAN_PIN  38   // horizontal (esquerda/direita)
-#define SERVO_TILT_PIN 39   // vertical (cima/baixo)
-#endif
+// ---------- pescoco (2 servos) ----------
+// Os servos NUNCA usam a amplitude total: ficam no meio da faixa, 90 graus +/- 40.
+//   PAN  (esquerda/direita, gesto "nao"): 50 a 130
+//   TILT (cima/baixo, gesto "sim"):      50 a 130
+// O limite e aplicado na escrita do PWM (servo_write), entao nenhum comando, gesto ou rastreio passa dele.
+#define SERVO_CENTER 90
+#define PAN_MIN  50
+#define PAN_MAX  130
+#define TILT_MIN 50
+#define TILT_MAX 130
+// Sem movimento por este tempo, o PWM e cortado: o servo para de "zumbir", economiza bateria e
+// para de jogar ruido na alimentacao. Volta sozinho no proximo movimento.
+#define SERVO_RELEASE_MS 1500
+// Velocidade maxima (graus a cada 20 ms). O dono pediu o pescoco BEM LENTO (11/2026):
+// 0.2 = 10 graus/s seguindo o rosto; 0.4 = 20 graus/s nos gestos
+#define SERVO_STEP_TRACK  0.2f
+#define SERVO_STEP_GESTURE 0.4f
 
 // Se o pescoco seguir o rosto para o lado errado, troque o sinal (1 / -1)
 #define PAN_DIR  1
 #define TILT_DIR 1
 
-#define AUDIO_RATE 16000   // microfone (o Whisper trabalha em 16 kHz)
-#define SPK_RATE   22050   // alto-falante: 22 kHz deixa a voz mais nitida que 16 kHz
+#define AUDIO_RATE 16000
 #define MIC_PORT 82   // UDP: PC manda HELLO, placa envia [seq][PCM 16 kHz 16 bits mono]
-#define SPK_PORT 83   // UDP: PC envia [seq][PCM SPK_RATE 16 bits mono]; seq 0xFFFFFFFF = fim
+#define SPK_PORT 83   // UDP: PC envia [seq][PCM 16 kHz 16 bits mono]; seq 0xFFFFFFFF = fim
 
-// Volume do alto-falante aplicado na placa (0.0 a 1.0).
-// Com o GAIN do MAX98357A em 3 dB (resistor de 100k do GAIN para o VIN), 0.5 da o mesmo volume
-// "baixo, mas audivel" de antes (que era 9 dB x 0.25), usando o dobro da faixa digital -> menos chiado.
-// Sem o resistor (GAIN solto = 9 dB), use 0.25.
-#define SPK_VOLUME 0.5f
+// ---------- volume (anti-susto) ----------
+// O MAX98357A esta com GAIN = 100 kOhm para GND = 15 dB (o MAXIMO). Recomendado: deixar o pino GAIN
+// solto (9 dB) e controlar o volume aqui. Volume digital 0..100%, com teto que nenhum comando passa.
+#define SPK_VOLUME_DEFAULT 30     // % ao ligar (o antigo SPK_VOLUME 0.25 era "baixo, mas audivel")
+#define SPK_VOLUME_MAX     60     // % teto absoluto (com GAIN em 15 dB, 60% ja e bem alto)
+#define SPK_FADE_IN_MS     150    // toda fala comeca subindo o volume: sem susto e sem "ploc"
+#define SPK_FADE_OUT_MS    80
+#define SPK_NOISE_GATE     24     // amostras com |x| menor que isto viram silencio (corta chiado do TTS)
+
+// Ganho digital do microfone PDM (o MSM261 da XIAO sai baixo). 1 = sem ganho.
+#define MIC_GAIN 4
 
 void robo_begin();            // servos + I2S (antes do Wi-Fi)
 void robo_start_servers();    // servidores de audio (depois do Wi-Fi)
 void robo_track_face(int cx, int cy, int img_w, int img_h);  // chamado a cada quadro com rosto
 void robo_set_angles(int pan, int tilt);
 void robo_set_tracking(bool on);
-void robo_gesture(const char *name);  // "sim", "nao", "centro", "curioso"
+void robo_gesture(const char *name);  // "sim", "nao", "centro", "curioso", "pensando"
 int robo_pan();
 int robo_tilt();
 bool robo_tracking();
@@ -62,5 +55,9 @@ bool robo_echo_test();
 void robo_spk_begin();                         // fala vinda pelo USB
 void robo_spk_push(const uint8_t *d, size_t len);
 void robo_spk_end();
+void robo_hmm(int variant);                    // "Hmmm" gerado na propria placa (instantaneo, sem rede)
+void robo_hmm_stop();                          // corta o "hmmm" (a resposta chegou)
+void robo_set_volume(int pct);                 // 0..SPK_VOLUME_MAX
+int robo_volume();
 void robo_stats_json(char *buf, size_t n);  // trecho JSON (sem chaves) com contadores de audio
 void robo_mic_stats(uint32_t *read_samples, uint32_t *sent_bytes, uint32_t *dropped);  // zera ao ler

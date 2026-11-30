@@ -15,58 +15,73 @@
 #define SPK_DMA_LEN 256          // 6 x 256 x 4 B = 6 KB
 
 // ================= servos =================
-#define PAN_MIN 20
-#define PAN_MAX 160
-#define TILT_MIN 50
-#define TILT_MAX 130
+// Limites (PAN_MIN.. TILT_MAX) em robo.h: 90 graus +/- 40. Nunca a amplitude total do servo.
 #define SERVO_CH_PAN 4    // canais 4/5 usam o timer 2 (camera usa canal/timer 0)
 #define SERVO_CH_TILT 5
 
-static volatile float pan_target = 90, tilt_target = 90;
-static float pan_now = 90, tilt_now = 90;
-static volatile bool tracking = true;
-static volatile uint32_t gesture_until = 0;
+static volatile float pan_target = SERVO_CENTER, tilt_target = SERVO_CENTER;
+static float pan_now = SERVO_CENTER, tilt_now = SERVO_CENTER;
+static volatile bool tracking = false;   // so segue rosto durante a conversa (o PC liga com "track 1")
 
 struct Key { int8_t dpan, dtilt; uint16_t ms; };
-static const Key G_SIM[] = {{0, 15, 250}, {0, -10, 250}, {0, 15, 250}, {0, -10, 250}, {0, 0, 250}};
-static const Key G_NAO[] = {{-20, 0, 250}, {20, 0, 250}, {-20, 0, 250}, {20, 0, 250}, {0, 0, 250}};
+// "sim" = acenar (tilt), "nao" = balancar (pan). Amplitudes pequenas: o limite de 50..130 sempre vale.
+static const Key G_SIM[] = {{0, 12, 220}, {0, -10, 220}, {0, 12, 220}, {0, -10, 220}, {0, 0, 250}};
+static const Key G_NAO[] = {{-18, 0, 230}, {18, 0, 230}, {-18, 0, 230}, {18, 0, 230}, {0, 0, 250}};
 static const Key G_CURIOSO[] = {{0, 0, 100}, {12, -8, 600}, {0, 0, 400}};
-static const Key *g_keys = NULL;
+static const Key G_PENSANDO[] = {{8, -10, 500}, {8, -10, 1200}, {0, 0, 400}};  // olha "para cima" pensando
+static const Key *volatile g_keys = NULL;
 static int g_len = 0;
 static float g_base_pan, g_base_tilt;
 static volatile bool g_restart = false;
 
+static inline float clampf(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
+// Unico ponto que gera o PWM: o limite e reaplicado aqui (defesa contra qualquer bug acima).
 static void servo_write(int ch, float deg) {
+  deg = (ch == SERVO_CH_PAN) ? clampf(deg, PAN_MIN, PAN_MAX) : clampf(deg, TILT_MIN, TILT_MAX);
   uint32_t us = 500 + (uint32_t)(deg * 2000.0f / 180.0f);
   ledcWrite(ch, us * 16384 / 20000);
 }
 
 static void servo_task(void *) {
   int g_i = 0; uint32_t g_next = 0;
+  uint32_t last_move = millis();
+  bool released = false;
   while (true) {
     if (g_restart) { g_i = 0; g_next = 0; g_restart = false; }
     if (g_keys) {
-      if (millis() >= g_next) {
+      // pescoco lento: o proximo passo do gesto so vem depois de o anterior chegar ao destino
+      bool chegou = fabsf(pan_target - pan_now) < 0.5f && fabsf(tilt_target - tilt_now) < 0.5f;
+      if (millis() >= g_next && (g_i == 0 || chegou)) {
         if (g_i >= g_len) { g_keys = NULL; pan_target = g_base_pan; tilt_target = g_base_tilt; }
         else {
-          pan_target = constrain(g_base_pan + g_keys[g_i].dpan, PAN_MIN, PAN_MAX);
-          tilt_target = constrain(g_base_tilt + g_keys[g_i].dtilt, TILT_MIN, TILT_MAX);
+          pan_target = clampf(g_base_pan + g_keys[g_i].dpan, PAN_MIN, PAN_MAX);
+          tilt_target = clampf(g_base_tilt + g_keys[g_i].dtilt, TILT_MIN, TILT_MAX);
           g_next = millis() + g_keys[g_i].ms; g_i++;
         }
       }
     } else g_i = 0, g_next = 0;
-    float step = g_keys ? 6.0f : 2.5f;  // graus por passo de 20 ms
-    pan_now += constrain(pan_target - pan_now, -step, step);
-    tilt_now += constrain(tilt_target - tilt_now, -step, step);
-    servo_write(SERVO_CH_PAN, pan_now);
-    servo_write(SERVO_CH_TILT, tilt_now);
+    float step = g_keys ? SERVO_STEP_GESTURE : SERVO_STEP_TRACK;
+    float dp = pan_target - pan_now, dt = tilt_target - tilt_now;
+    bool moving = fabsf(dp) > 0.3f || fabsf(dt) > 0.3f || g_keys;
+    if (moving) {
+      pan_now += clampf(dp, -step, step);
+      tilt_now += clampf(dt, -step, step);
+      servo_write(SERVO_CH_PAN, pan_now);
+      servo_write(SERVO_CH_TILT, tilt_now);
+      last_move = millis(); released = false;
+    } else if (!released && millis() - last_move > SERVO_RELEASE_MS) {
+      ledcWrite(SERVO_CH_PAN, 0);   // sem pulso: servo solto, sem zumbido nem consumo
+      ledcWrite(SERVO_CH_TILT, 0);
+      released = true;
+    }
     delay(20);
   }
 }
 
 void robo_set_angles(int pan, int tilt) {
-  pan_target = constrain(pan, PAN_MIN, PAN_MAX);
-  tilt_target = constrain(tilt, TILT_MIN, TILT_MAX);
+  pan_target = clampf(pan, PAN_MIN, PAN_MAX);
+  tilt_target = clampf(tilt, TILT_MIN, TILT_MAX);
 }
 void robo_set_tracking(bool on) { tracking = on; }
 bool robo_tracking() { return tracking; }
@@ -74,52 +89,64 @@ int robo_pan() { return (int)pan_now; }
 int robo_tilt() { return (int)tilt_now; }
 
 void robo_gesture(const char *name) {
-  if (!strcmp(name, "centro")) { g_keys = NULL; robo_set_angles(90, 90); return; }
+  if (!strcmp(name, "centro")) { g_keys = NULL; robo_set_angles(SERVO_CENTER, SERVO_CENTER); return; }
   const Key *k = NULL; int n = 0;
   if (!strcmp(name, "sim")) { k = G_SIM; n = sizeof(G_SIM) / sizeof(Key); }
   else if (!strcmp(name, "nao")) { k = G_NAO; n = sizeof(G_NAO) / sizeof(Key); }
   else if (!strcmp(name, "curioso")) { k = G_CURIOSO; n = sizeof(G_CURIOSO) / sizeof(Key); }
+  else if (!strcmp(name, "pensando")) { k = G_PENSANDO; n = sizeof(G_PENSANDO) / sizeof(Key); }
   if (!k) return;
-  g_base_pan = pan_target; g_base_tilt = tilt_target;
+  // a base do gesto fica longe das bordas para o gesto inteiro caber em 50..130
+  g_base_pan = clampf(pan_target, PAN_MIN + 20, PAN_MAX - 20);
+  g_base_tilt = clampf(tilt_target, TILT_MIN + 12, TILT_MAX - 12);
   g_len = n; g_restart = true; g_keys = k;
 }
 
 void robo_track_face(int cx, int cy, int img_w, int img_h) {
   if (!tracking || g_keys) return;
   int ex = cx - img_w / 2, ey = cy - img_h / 2;
-  if (abs(ex) > 25) pan_target = constrain(pan_target - PAN_DIR * ex * 0.04f, PAN_MIN, PAN_MAX);
-  if (abs(ey) > 20) tilt_target = constrain(tilt_target + TILT_DIR * ey * 0.04f, TILT_MIN, TILT_MAX);
+  if (abs(ex) > 25) pan_target = clampf(pan_target - PAN_DIR * ex * 0.04f, PAN_MIN, PAN_MAX);
+  if (abs(ey) > 20) tilt_target = clampf(tilt_target + TILT_DIR * ey * 0.04f, TILT_MIN, TILT_MAX);
 }
 
 // ================= audio =================
 static volatile bool speaking = false;
+static volatile int vol_pct = SPK_VOLUME_DEFAULT;   // volume digital em % (teto SPK_VOLUME_MAX)
 static volatile uint32_t mic_mute_until = 0;
 bool robo_speaking() { return speaking; }
 
-static void i2s_init() {
-  i2s_config_t mic = {};
-#if MIC_PDM
-  // XIAO Sense: microfone PDM embutido. O periferico PDM->PCM do S3 so existe no I2S0.
-  mic.mode = (i2s_mode_t)(I2S_MODE_MASTER | I2S_MODE_RX | I2S_MODE_PDM);
-  mic.sample_rate = AUDIO_RATE;
-  mic.bits_per_sample = I2S_BITS_PER_SAMPLE_16BIT;
-  mic.channel_format = I2S_CHANNEL_FMT_ONLY_LEFT;
-#else
-  // INMP441 (I2S padrao, 24 bits em quadros de 32)
-  mic.mode = (i2s_mode_t)(I2S_MODE_MASTER | I2S_MODE_RX);
-  mic.sample_rate = AUDIO_RATE;
-  mic.bits_per_sample = I2S_BITS_PER_SAMPLE_32BIT;
-  mic.channel_format = I2S_CHANNEL_FMT_RIGHT_LEFT;  // le os 2 canais e escolhe o que tem sinal
+// Amplificador: SD_MODE (GPIO) baixo = shutdown. Desligado sempre que nao esta falando -> sem chiado.
+static void amp_enable(bool on) {
+#if SPK_SD_MODE >= 0
+  digitalWrite(SPK_SD_MODE, on ? HIGH : LOW);
 #endif
+}
+
+static void i2s_init() {
+#if SPK_SD_MODE >= 0
+  pinMode(SPK_SD_MODE, OUTPUT);
+  amp_enable(false);        // comeca desligado: sem estalo no boot
+#endif
+  i2s_config_t mic = {};
+#if MIC_IS_PDM
+  // Microfone PDM da XIAO ESP32-S3 Sense (so o I2S0 tem PDM). Le os 2 canais e usa o que tem sinal.
+  mic.mode = (i2s_mode_t)(I2S_MODE_MASTER | I2S_MODE_RX | I2S_MODE_PDM);
+  mic.bits_per_sample = I2S_BITS_PER_SAMPLE_16BIT;
+#else
+  mic.mode = (i2s_mode_t)(I2S_MODE_MASTER | I2S_MODE_RX);
+  mic.bits_per_sample = I2S_BITS_PER_SAMPLE_32BIT;
+#endif
+  mic.sample_rate = AUDIO_RATE;
+  mic.channel_format = I2S_CHANNEL_FMT_RIGHT_LEFT;
   mic.communication_format = I2S_COMM_FORMAT_STAND_I2S;
   mic.dma_buf_count = MIC_DMA_COUNT;  // DMA fica na RAM interna: manter pequeno (folga vem do buffer na PSRAM)
   mic.dma_buf_len = MIC_DMA_LEN;
   i2s_driver_install(I2S_NUM_0, &mic, 0, NULL);
   i2s_pin_config_t mp = {};
   mp.mck_io_num = I2S_PIN_NO_CHANGE;
-#if MIC_PDM
-  mp.bck_io_num = I2S_PIN_NO_CHANGE; mp.ws_io_num = MIC_PDM_CLK;
-  mp.data_out_num = I2S_PIN_NO_CHANGE; mp.data_in_num = MIC_PDM_DATA;
+#if MIC_IS_PDM
+  mp.bck_io_num = I2S_PIN_NO_CHANGE; mp.ws_io_num = MIC_CLK;   // no PDM o clock sai pelo pino WS
+  mp.data_out_num = I2S_PIN_NO_CHANGE; mp.data_in_num = MIC_DATA;
 #else
   mp.bck_io_num = MIC_SCK; mp.ws_io_num = MIC_WS;
   mp.data_out_num = I2S_PIN_NO_CHANGE; mp.data_in_num = MIC_SD;
@@ -128,7 +155,7 @@ static void i2s_init() {
 
   i2s_config_t spk = {};
   spk.mode = (i2s_mode_t)(I2S_MODE_MASTER | I2S_MODE_TX);
-  spk.sample_rate = SPK_RATE;
+  spk.sample_rate = AUDIO_RATE;
   spk.bits_per_sample = I2S_BITS_PER_SAMPLE_16BIT;
   spk.channel_format = I2S_CHANNEL_FMT_RIGHT_LEFT;
   spk.communication_format = I2S_COMM_FORMAT_STAND_I2S;
@@ -159,8 +186,10 @@ void robo_set_echo_test(bool on) { echo_test = on; }
 bool robo_echo_test() { return echo_test; }
 void robo_stats_json(char *b, size_t n) {
   snprintf(b, n, "\"mic_lidas\":%u,\"mic_pacotes\":%u,\"mic_falhas_envio\":%u,\"mic_estouros\":%u,"
-                 "\"mic_ouvinte\":%d,\"spk_pacotes\":%u,\"falando\":%d,\"eco\":%d",
-           tot_read, tot_sent_pkts, tot_send_fail, tot_dropped, mic_client_on, tot_spk_pkts, speaking, echo_test);
+                 "\"mic_ouvinte\":%d,\"spk_pacotes\":%u,\"falando\":%d,\"eco\":%d,\"volume\":%d,\"volume_max\":%d,"
+                 "\"pan\":%d,\"tilt\":%d,\"placa\":\"%s\"",
+           tot_read, tot_sent_pkts, tot_send_fail, tot_dropped, mic_client_on, tot_spk_pkts, speaking, echo_test,
+           vol_pct, SPK_VOLUME_MAX, (int)pan_now, (int)tilt_now, BOARD_NAME);
 }
 
 void robo_mic_stats(uint32_t *read_samples, uint32_t *sent_bytes, uint32_t *dropped) {
@@ -185,31 +214,28 @@ static inline float hp_biquad(int k, float x) {
 
 static void mic_reader_task(void *) {
   hp_design(250.0f, AUDIO_RATE);
-  int32_t *raw = (int32_t *)ps_malloc(MIC_READ_FRAMES * 2 * sizeof(int32_t));  // PDM usa como int16[]
-  int16_t *raw16 = (int16_t *)raw;
+#if MIC_IS_PDM
+  typedef int16_t raw_t;
+#else
+  typedef int32_t raw_t;
+#endif
+  raw_t *raw = (raw_t *)ps_malloc(MIC_READ_FRAMES * 2 * sizeof(raw_t));
   int16_t *out = (int16_t *)ps_malloc(MIC_READ_FRAMES * sizeof(int16_t));
   while (true) {
     size_t got = 0;
-#if MIC_PDM
-    i2s_read(I2S_NUM_0, raw16, MIC_READ_FRAMES * 2, &got, portMAX_DELAY);
-    int n = got / 2;
-#else
-    i2s_read(I2S_NUM_0, raw, MIC_READ_FRAMES * 8, &got, portMAX_DELAY);
-    int n = got / 8;
-#endif
+    i2s_read(I2S_NUM_0, raw, MIC_READ_FRAMES * 2 * sizeof(raw_t), &got, portMAX_DELAY);
+    int n = got / (2 * sizeof(raw_t));
     mic_read_samples += n; tot_read += n;
     if (!mic_client_on && !link_mic_on()) continue;   // ninguem ouvindo: descarta
-#if !MIC_PDM
     int64_t el = 0, er = 0;
-    for (int i = 0; i < n; i++) { el += abs(raw[2 * i] >> 16); er += abs(raw[2 * i + 1] >> 16); }
-    int ch = (el >= er) ? 0 : 1;    // usa o canal que tem sinal (L/R do INMP441)
-#endif
+    for (int i = 0; i < n; i++) { el += abs((int32_t)raw[2 * i]); er += abs((int32_t)raw[2 * i + 1]); }
+    int ch = (el >= er) ? 0 : 1;    // usa o canal que tem sinal
     bool mute = !echo_test && (speaking || millis() < mic_mute_until);
-    // Passa-altas de 4a ordem (2 biquads Butterworth, 250 Hz): remove a deriva DC e o zumbido da rede
-    // eletrica (120 Hz / 30 Hz medidos no INMP441). Voz fica com qualidade "telefone" (otima p/ Whisper).
+    // Passa-altas de 4a ordem (2 biquads Butterworth, 250 Hz): remove a deriva DC e o zumbido da
+    // alimentacao (120 Hz / 30 Hz medidos). Voz fica com qualidade "telefone" (otima p/ Whisper).
     for (int i = 0; i < n; i++) {
-#if MIC_PDM
-      float x = (float)raw16[i] * MIC_GAIN;
+#if MIC_IS_PDM
+      float x = (float)raw[2 * i + ch] * MIC_GAIN;
 #else
       float x = (float)(raw[2 * i + ch] >> 14);
 #endif
@@ -266,8 +292,8 @@ static void mic_sender_task(void *) {
 // ---------- PC -> alto-falante (UDP, porta 83) ----------
 // Pacotes [seq uint32 LE][PCM16 mono 16 kHz]. seq 0 = nova fala; seq 0xFFFFFFFF = fim da fala.
 // Um "colchao" de 300 ms na PSRAM absorve os atrasos da rede antes de comecar a tocar.
-#define SPK_RB_BYTES (SPK_RATE * 2 * 20)   // ate 20 s de fala
-#define SPK_PREBUFFER (SPK_RATE * 2 * 3 / 10)
+#define SPK_RB_BYTES (AUDIO_RATE * 2 * 20)   // ate 20 s de fala
+#define SPK_PREBUFFER (AUDIO_RATE * 2 * 3 / 10)
 static StreamBufferHandle_t spk_rb = NULL;
 static volatile bool spk_end = false;
 static volatile uint32_t spk_last_rx = 0;
@@ -278,6 +304,156 @@ void robo_spk_push(const uint8_t *d, size_t len) {
   xStreamBufferSend(spk_rb, d, len & ~1, pdMS_TO_TICKS(200));
 }
 void robo_spk_end() { spk_end = true; }
+
+// ---------- volume ----------
+void robo_set_volume(int pct) { vol_pct = constrain(pct, 0, SPK_VOLUME_MAX); LOGF("[spk] volume %d%% (teto %d%%)", vol_pct, SPK_VOLUME_MAX); }
+int robo_volume() { return vol_pct; }
+
+// ---------- "Hmmm" sintetizado na placa ----------
+// Um "hum" nasal: forma de onda de 1 periodo (harmonicos com pico perto de 260 Hz, como um "m" humano)
+// lida numa tabela com o tom descendo devagar, envelope suave e um leve tremor. Sai na hora, sem rede.
+#define HMM_TABLE 256
+static float hmm_table[HMM_TABLE];
+static volatile int hmm_req = -1;          // variante pedida (-1 = nada)
+static volatile bool hmm_stop_req = false;
+
+static void hmm_build_table() {
+  float peak = 0;
+  for (int i = 0; i < HMM_TABLE; i++) {
+    float v = 0;
+    for (int k = 1; k <= 16; k++) {
+      float f = 115.0f * k;
+      float a = expf(-powf((f - 260.0f) / 170.0f, 2)) + 0.06f * expf(-powf((f - 1800.0f) / 400.0f, 2)) + 0.15f / k;
+      v += a * sinf(2.0f * PI * k * i / HMM_TABLE);
+    }
+    hmm_table[i] = v;
+    if (fabsf(v) > peak) peak = fabsf(v);
+  }
+  for (int i = 0; i < HMM_TABLE; i++) hmm_table[i] /= peak;
+}
+
+struct HmmVoice { float f0_start, f0_end; uint16_t ms; uint8_t bumps; };
+static const HmmVoice HMM_VARIANTS[] = {
+  {128, 104, 900, 1},    // "hmmmm" descendo
+  {120, 112, 1300, 1},   // "hmmmmmm" longo, pensativo
+  {135, 118, 700, 1},    // "hm" curto
+  {125, 108, 1000, 2},   // "hm-hmm"
+  {112, 124, 850, 1},    // "hmm?" subindo
+};
+#define N_HMM (sizeof(HMM_VARIANTS) / sizeof(HMM_VARIANTS[0]))
+
+void robo_hmm(int variant) {
+  if (variant < 0 || variant >= (int)N_HMM) variant = esp_random() % N_HMM;
+  hmm_stop_req = false;
+  hmm_req = variant;
+  robo_gesture("pensando");
+}
+void robo_hmm_stop() { hmm_stop_req = true; }
+
+// Gera n amostras do hmm; devolve false quando acabou.
+static bool hmm_render(int16_t *dst, int n, const HmmVoice &v, uint32_t &pos, float &phase, float &fade) {
+  uint32_t total = (uint32_t)v.ms * AUDIO_RATE / 1000;
+  const float fade_step = 1.0f / (SPK_FADE_OUT_MS * AUDIO_RATE / 1000);
+  for (int i = 0; i < n; i++) {
+    if (pos >= total || fade <= 0) { memset(dst + i, 0, (n - i) * 2); return false; }
+    float t = (float)pos / total;
+    float f0 = v.f0_start + (v.f0_end - v.f0_start) * t;
+    float env;
+    if (v.bumps == 2) { float u = t < 0.5f ? t * 2.0f : t * 2.0f - 1.0f; env = powf(sinf(PI * u), 0.8f) * (t < 0.5f ? 0.8f : 1.0f); }
+    else env = fminf(t / 0.08f, 1.0f) * fminf((1.0f - t) / 0.30f, 1.0f);
+    env *= 1.0f + 0.06f * sinf(2.0f * PI * 5.0f * pos / AUDIO_RATE);   // tremor leve
+    if (hmm_stop_req) fade -= fade_step;                                // a resposta chegou: some em 80 ms
+    phase += f0 * HMM_TABLE / AUDIO_RATE;
+    if (phase >= HMM_TABLE) phase -= HMM_TABLE;
+    int i0 = (int)phase, i1 = (i0 + 1) % HMM_TABLE; float fr = phase - i0;
+    float w = hmm_table[i0] + (hmm_table[i1] - hmm_table[i0]) * fr;
+    dst[i] = (int16_t)(w * env * fmaxf(fade, 0) * 11000.0f);
+    pos++;
+  }
+  return true;
+}
+
+// Volume + gate de ruido + limitador suave. env_gain sobe de 0 a 1 no fade-in.
+static inline int16_t spk_process(int16_t in, float gain) {
+  if (in > -SPK_NOISE_GATE && in < SPK_NOISE_GATE) return 0;
+  float v = in * gain;
+  const float T = 24000.0f;                    // acima disso comprime (nada de estouro/distorcao)
+  float a = fabsf(v);
+  if (a > T) v = copysignf(T + (a - T) * 0.2f, v);
+  return (int16_t)constrain((int32_t)v, -32767, 32767);
+}
+
+static void amp_wake(int16_t *st) {
+  i2s_start(I2S_NUM_1);                         // clock volta
+  memset(st, 0, 1024 * sizeof(int16_t));
+  size_t w;
+  for (int k = 0; k < 2; k++) i2s_write(I2S_NUM_1, st, 256 * 4, &w, portMAX_DELAY);   // ~32 ms de zeros
+  amp_enable(true);                             // SD_MODE alto: amplificador liga ja recebendo silencio
+  for (int k = 0; k < 3; k++) i2s_write(I2S_NUM_1, st, 256 * 4, &w, portMAX_DELAY);   // ~48 ms: estabiliza
+}
+
+static void amp_sleep(int16_t *st) {
+  memset(st, 0, 1024 * sizeof(int16_t));
+  size_t w;
+  for (int k = 0; k < 2; k++) i2s_write(I2S_NUM_1, st, 256 * 4, &w, portMAX_DELAY);
+  delay(SPK_DMA_COUNT * SPK_DMA_LEN * 1000 / AUDIO_RATE + 20);  // espera o DMA esvaziar
+  amp_enable(false);                            // SD_MODE baixo: shutdown, chiado zero
+  i2s_zero_dma_buffer(I2S_NUM_1);
+  i2s_stop(I2S_NUM_1);
+}
+
+static void spk_play_task(void *) {
+  int16_t *in = (int16_t *)ps_malloc(512 * sizeof(int16_t));
+  int16_t *st = (int16_t *)ps_malloc(1024 * sizeof(int16_t));
+  hmm_build_table();
+  const float fade_in_step = 1.0f / (SPK_FADE_IN_MS * AUDIO_RATE / 1000);
+  while (true) {
+    size_t avail = xStreamBufferBytesAvailable(spk_rb);
+    bool speech_ready = avail >= SPK_PREBUFFER || (spk_end && avail > 0);
+    if (!speech_ready && hmm_req < 0) { delay(5); continue; }
+    amp_wake(st);
+    speaking = true;
+    float env = 0;                 // fade-in de toda fala
+    bool hmm_on = false; HmmVoice hv = {}; uint32_t hpos = 0; float hphase = 0, hfade = 1;
+    while (true) {
+      if (hmm_req >= 0) {          // pedido de hmm (inicio ou no meio do silencio)
+        hv = HMM_VARIANTS[hmm_req]; hmm_req = -1; hpos = 0; hphase = 0; hfade = 1; hmm_on = true;
+        LOGF("[spk] hmmm");
+      }
+      avail = xStreamBufferBytesAvailable(spk_rb);
+      speech_ready = avail >= SPK_PREBUFFER || (spk_end && avail > 0);
+      if (hmm_on) {
+        if (speech_ready) hmm_stop_req = true;   // a resposta chegou: corta o hmm com fade-out
+        bool more = hmm_render(in, 256, hv, hpos, hphase, hfade);
+        float g = vol_pct / 100.0f;
+        for (int i = 0; i < 256; i++) { int16_t v = spk_process(in[i], g); st[2 * i] = v; st[2 * i + 1] = v; }
+        size_t w; i2s_write(I2S_NUM_1, st, 256 * 4, &w, portMAX_DELAY);
+        if (!more) { hmm_on = false; hmm_stop_req = false; env = 0; }
+        continue;
+      }
+      size_t got = xStreamBufferReceive(spk_rb, in, 512 * sizeof(int16_t), pdMS_TO_TICKS(30));
+      if (got < 2) {
+        if (hmm_req >= 0) continue;
+        if (spk_end || millis() - spk_last_rx > 1500) break;   // fim da fala (ou PC sumiu)
+        continue;
+      }
+      int n = got / 2;
+      float vol = vol_pct / 100.0f;
+      for (int i = 0; i < n; i++) {
+        if (env < 1.0f) env = fminf(env + fade_in_step, 1.0f);
+        int16_t v = spk_process(in[i], vol * env);
+        st[2 * i] = v; st[2 * i + 1] = v;
+      }
+      size_t w;
+      i2s_write(I2S_NUM_1, st, n * 4, &w, portMAX_DELAY);
+    }
+    amp_sleep(st);
+    spk_end = false;
+    speaking = false;
+    mic_mute_until = millis() + 300;
+    LOGF("[spk] fim");
+  }
+}
 
 static void spk_rx_task(void *) {
   int sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
@@ -303,51 +479,13 @@ static void spk_rx_task(void *) {
   }
 }
 
-static void spk_play_task(void *) {
-  int16_t *in = (int16_t *)ps_malloc(512 * sizeof(int16_t));
-  int16_t *st = (int16_t *)ps_malloc(1024 * sizeof(int16_t));
-  while (true) {
-    size_t avail = xStreamBufferBytesAvailable(spk_rb);
-    if (avail < SPK_PREBUFFER && !(spk_end && avail > 0)) { delay(10); continue; }
-    i2s_start(I2S_NUM_1);   // acorda o amplificador (MAX98357A sai do repouso quando o clock volta)
-    {                        // 80 ms de silencio: o amplificador estabiliza sem cortar a 1a silaba
-      memset(st, 0, 1024 * sizeof(int16_t));
-      size_t w;
-      for (int k = 0; k < 5; k++) i2s_write(I2S_NUM_1, st, 256 * 4, &w, portMAX_DELAY);
-    }
-    LOGF("[spk] tocando audio");
-    speaking = true;
-    while (true) {
-      size_t got = xStreamBufferReceive(spk_rb, in, 512 * sizeof(int16_t), pdMS_TO_TICKS(30));
-      if (got < 2) {
-        if (spk_end || millis() - spk_last_rx > 1500) break;   // fim da fala (ou PC sumiu)
-        continue;
-      }
-      int n = got / 2;
-      for (int i = 0; i < n; i++) {
-        int16_t v = (int16_t)(in[i] * SPK_VOLUME);
-        st[2 * i] = v; st[2 * i + 1] = v;
-      }
-      size_t w;
-      i2s_write(I2S_NUM_1, st, n * 4, &w, portMAX_DELAY);
-    }
-    delay(SPK_DMA_COUNT * SPK_DMA_LEN * 1000 / SPK_RATE + 20);  // espera o DMA esvaziar
-    i2s_zero_dma_buffer(I2S_NUM_1);
-    i2s_stop(I2S_NUM_1);    // amplificador dorme (sem clock = repouso automatico, sem chiado)
-    spk_end = false;
-    speaking = false;
-    mic_mute_until = millis() + 300;
-    LOGF("[spk] fim");
-  }
-}
-
 void robo_begin() {
   ledcSetup(SERVO_CH_PAN, 50, 14);
   ledcSetup(SERVO_CH_TILT, 50, 14);
   ledcAttachPin(SERVO_PAN_PIN, SERVO_CH_PAN);
   ledcAttachPin(SERVO_TILT_PIN, SERVO_CH_TILT);
-  servo_write(SERVO_CH_PAN, 90);
-  servo_write(SERVO_CH_TILT, 90);
+  servo_write(SERVO_CH_PAN, SERVO_CENTER);   // comeca olhando para a frente (meio da faixa)
+  servo_write(SERVO_CH_TILT, SERVO_CENTER);
   xTaskCreatePinnedToCore(servo_task, "servo", 4096, NULL, 3, NULL, 0);
   i2s_init();
 }

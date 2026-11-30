@@ -1,90 +1,107 @@
-# Relatório de continuidade — Robô ESP32-S3 com o Claude como cérebro
+# Relatório de continuidade — Jaspy (robô de mesa com o Claude como cérebro)
 
-Última atualização: **2026-11-19**. Escrito no app Claude (aba Code) para o Claude Code no VS Code,
-**em outra máquina**, continuar de onde parou. Repositório: <https://github.com/popliosemigod/Mini_Jaspy>
-(**público**).
-
-> ### 🆕 2026-11-19 — Nova placa: XIAO ESP32-S3 Sense (branch `xiao-sense`)
-> O usuário trocou a placa por uma **Seeed XIAO ESP32-S3 Sense** (câmera e microfone **embutidos**) e
-> pediu: respostas mais rápidas com linguagem "telegráfica", **Sonnet** como modelo e melhor qualidade
-> de som no mesmo MAX98357A, com resistores e capacitores. Feito, **compilado, mas não testado no
-> hardware** (nenhuma placa estava no USB). Detalhes em **§0**. O que vale para as duas placas continua
-> nas seções seguintes.
+Última atualização: **2026-11-30** (migração para a **XIAO ESP32-S3 Sense** e o Jaspy). Repositório:
+<https://github.com/popliosemigod/Mini_Jaspy> (**público**). Visão e decisões: **`docs/JASPY.md`**.
 
 > ### ⚡ Primeiros passos na máquina nova
 > 1. `git clone https://github.com/popliosemigod/Mini_Jaspy.git` num caminho **curto, sem acentos e
->    fora do OneDrive** (ex.: `C:\Mini_Jaspy`). Rode o **`instalar.bat`** (§11).
-> 2. Crie `cam/src/wifi_redes.h` a partir de `cam/src/wifi_redes_exemplo.h` (senhas ficam fora do GitHub).
->    Opcional: o Wi-Fi só serve à página da câmera.
-> 3. Se tiver as fotos de cadastro (não estão no GitHub, por privacidade), coloque em `fotos_cadastro/` e
->    rode `python ferramentas/converter_fotos.py fotos_cadastro cam/data`. Sem elas o build usa imagens
->    cinza e todo mundo vira "Creatura".
-> 4. **Grave a placa** (`pio run -t upload` em `cam/`): o firmware com o **Wi-Fi próprio da placa** (§6.4)
->    foi compilado, mas **ainda não foi gravado** (a placa não estava no USB).
-> 5. Histórico completo da conversa: `historico/conversa_legivel.md` (sem senhas).
+>    fora do OneDrive** (ex.: `C:\Mini_Jaspy`). Rode o **`instalar.bat`** (§11). Ele cria `ponte\.env`:
+>    coloque a `ELEVENLABS_API_KEY` (opcional; sem ela a voz é o edge-tts grátis).
+> 2. Crie `cam/src/wifi_redes.h` a partir de `cam/src/wifi_redes_exemplo.h` (opcional: Wi-Fi só serve à página da câmera).
+> 3. Fotos de cadastro (fora do GitHub) em `fotos_cadastro/` →
+>    `python ferramentas/converter_fotos.py fotos_cadastro cam/data`. Sem elas todo mundo vira "Estranho".
+> 4. **Grave a XIAO**: `pio run -t upload` em `cam/` (ambiente padrão `xiao_s3_sense`).
+> 5. `ponte\.venv\Scripts\python ponte\robo.py` e diga "Jaspy, que horas são?".
 
 ---
 
-## 0. XIAO ESP32-S3 Sense (branch `xiao-sense`) — 🟡 compilado, NÃO testado no hardware
+## 0. Atualização 2026-11-30 — Jaspy na XIAO ESP32-S3 Sense (🟡 nada disto foi testado na placa ainda)
 
-### 0.1 Perfis de placa no firmware
-`cam/platformio.ini` tem dois ambientes, e o código escolhe pinos e periféricos por `#if`:
+Feito sem acesso à placa e sem conseguir compilar no ambiente da nuvem (sem acesso ao registro do
+PlatformIO). **Primeira tarefa na máquina: `pio run` em `cam/`, corrigir o que o compilador apontar, gravar e testar.**
 
-| Ambiente | Comando | Placa |
-|---|---|---|
-| `xiao_sense` (**padrão**) | `pio run -t upload` | XIAO ESP32-S3 Sense, `-DPLACA_XIAO_SENSE` |
-| `freenove_cam` | `pio run -e freenove_cam -t upload` | Freenove ESP32-S3 CAM + INMP441 (montagem antiga) |
+### 0.1 Firmware (`cam/`)
+- **Placa nova**: `cam/src/placa.h` com a pinagem da XIAO ESP32-S3 Sense (câmera da placa de expansão,
+  microfone PDM 41/42) e da Freenove antiga. `platformio.ini` com dois ambientes: `xiao_s3_sense` (padrão,
+  board `seeed_xiao_esp32s3`, 8 MB, partições `particoes_8MB.csv` com app de ~6,9 MB) e `freenove_s3_cam`.
+- **Pinos XIAO**: servo pan D0 (GPIO 1), tilt D1 (GPIO 2), MAX98357A SD_MODE D2 (GPIO 3), BCLK D8 (7),
+  LRC D9 (8), DIN D10 (9). Não usar microSD (D8–D10 compartilhados).
+- **Microfone PDM** no I2S0 (`I2S_MODE_PDM`, 16 bits, lê os 2 canais e usa o que tem sinal), ganho digital
+  `MIC_GAIN` (4) antes do mesmo passa-altas de 250 Hz. **Calibrar `MIC_GAIN`** olhando o `--nivel` do robo.py.
+- **Link USB**: a XIAO usa a USB nativa (Serial = HWCDC, VID 0x303A). `link.cpp` ajusta buffers/timeout só se a
+  classe tiver o método (SFINAE). `link_usb.py` acha 0x303A ou 0x1A86 e **reabre a porta sozinho** quando a
+  placa reinicia (a USB nativa some e volta).
+- **Servos limitados a 50°–130°** (90 ± 40) em `servo_write`; gestos menores ("sim" ±12° no tilt, "não" ±18° no
+  pan), gesto novo "pensando"; velocidade limitada; PWM cortado após 1,5 s parado.
+- **Áudio anti-susto**: SD_MODE desliga o amplificador fora da fala (chiado zero em repouso), fade-in de 150 ms,
+  teto de volume (`SPK_VOLUME_MAX` 60%, padrão 30%), gate de ruído e limitador. Comandos `volume N`, `hmm [v]`,
+  `hmm_stop`. O GAIN continua em 15 dB no hardware: **recomendado soltar o resistor (9 dB)**.
+- **"Hmmm" sintetizado na placa** (tabela de onda nasal, 5 variações), sai na hora e inclina a cabeça.
+- Rótulos de rosto: **"Mestre"** / **"Estranho"** (fonte ganhou M, E, s, h). Hostname `jaspy`, rede própria `Jaspy-Robo`.
 
-Os dois compilam (XIAO: 4,36 MB de 7,9 MB de flash, RAM 23,7%; Freenove: 4,37 MB de 6,5 MB).
+### 0.2 Ponte (`ponte/`)
+- `robo.py`: persona Jaspy (rústica, ≤ 15 palavras, "Mestre"/"Estranho", nunca "não posso"), JSON com `acao`.
+  Palavra **"Jaspy"** obrigatória (Whisper `tiny` confere em paralelo; `--sem-palavra` desliga), janela de 8 s
+  sem repetir o nome. Frase fecha com **2 s de silêncio** (`--silencio`), mas a transcrição começa com 0,7 s.
+  "Hmmm" na placa no fim do silêncio e a cada ~5 s se demorar. Respostas locais (hora, data, volume, tocar
+  música, abrir no YouTube, pausar) sem passar pelo Claude. Sem internet: frase de aviso. Processo do Claude
+  reiniciado a cada 30 turnos (§9.4).
+- `voz.py`: ElevenLabs → edge-tts → Maria (offline), cache de frases, corte de graves para o alto-falante.
+- `acoes.py`: Chrome, YouTube (yt-dlp instalado sozinho), Google, teclas de mídia, volume, **agente Claude Code**
+  em segundo plano (`ponte/oficina/`, ferramentas aprendidas em `oficina/ferramentas/INDICE.md`).
+- `apresentador.py`: aula em slides (Claude gera o conteúdo, HTML local em 127.0.0.1:8765, Jaspy narra e avança).
+- Resolve parte do §9.1 (disparos falsos): sem "Jaspy" a frase é ignorada.
 
-### 0.2 O que muda na XIAO
-- **Câmera** (conector da Sense, OV2640 ou OV3660): XCLK 10, SIOD 40, SIOC 39, D7..D0 = 48, 11, 12, 14,
-  16, 18, 17, 15, VSYNC 38, HREF 47, PCLK 13 (`main.cpp`).
-- **Microfone PDM embutido**: CLK GPIO 42, DATA GPIO 41, no **I2S0 em modo PDM** (16 bits mono),
-  ganho digital `MIC_GAIN 4.0` + o mesmo passa-altas de 250 Hz (`robo.cpp`). ⚠️ **Ganho não calibrado**:
-  medir com `robo.py --nivel` / `ferramentas/ruido_mic.py` e ajustar `MIC_GAIN` em `robo.h`.
-- **USB nativa** (HWCDC, VID `0x303A`): o link binário é o mesmo; o "baud" é ignorado. Buffer de TX de
-  32 KB (cabe um JPEG) e timeout de 50 ms (a placa não trava com o `robo.py` fechado). O `link_usb.py`
-  procura VID 0x303A, 0x2886 e 0x1A86 nessa ordem.
-- **Partição** própria `particoes_xiao_8MB.csv` (app de 7,9 MB, sem OTA), porque a XIAO tem 8 MB de flash.
-- **Pinos externos**: MAX98357A DIN = D3 (GPIO 4), BCLK = D4 (GPIO 5), LRC = D5 (GPIO 6);
-  servos pan = D0 (GPIO 1), tilt = D1 (GPIO 2). Livres: D2 (GPIO 3, strapping), D6/D7 (43/44),
-  D8–D10 (7–9, que são do cartão SD da Sense: não usar cartão).
+### 0.3 Máquina de estados econômica (mesmo dia, depois)
+- DORMINDO = só o microfone. Câmera só acorda depois do "Jaspy" (antes acordava com qualquer voz) e dorme
+  8 s após o uso; foto só vai ao Claude em pergunta visual. Rastreio de rosto desligado no boot e ao dormir;
+  pescoço volta ao centro e solta o PWM. **Wi-Fi da placa desligado no boot** (`wifi 1` liga).
+  Classe `Estado` no `robo.py`; detalhes em `docs/JASPY.md` §4.
+- Removidos do plano, a pedido do usuário: botão físico, RTC e qualquer computador extra na base
+  (a estrutura não comporta mais componentes). Mobilidade será pelo **app companion no celular**
+  (`docs/APP_COMPANION.md`).
 
-### 0.3 Qualidade do som (MAX98357A)
-- Alto-falante em **22.050 Hz** (`SPK_RATE`; antes 16 kHz). A voz Maria é sintetizada direto em 22 kHz
-  e o `link_usb`/UDP mandam pacotes de 20 ms nessa taxa. O microfone continua em 16 kHz (Whisper).
-- **R1 100 kΩ do GAIN para o VIN** → ganho de 3 dB (antes 9 dB) com `SPK_VOLUME 0.5` (antes 0.25):
-  mesmo volume final, o dobro da faixa digital, menos chiado. **Sem o R1, voltar `SPK_VOLUME` para 0.25.**
-- **33 Ω em série** em DIN/BCLK/LRC; **10 µF + 100 nF cerâmicos + 470 µF eletrolítico** no VIN, colados
-  no módulo; ferrite opcional no 5 V. Tabela completa no `LEIAME.md`.
+### 0.4 Testar nesta ordem
+1. `pio run -t upload` → `ler_serial.py 40 --reset`: boot, "Sensor PID", "Pronto! Link USB ativo".
+2. `robo.py --nivel --sem-palavra`: nível do microfone; ajustar `MIC_GAIN` se a fala ficar perto do ruído.
+3. Alto-falante: ouvir "Jaspy pronto"; confirmar **silêncio total em repouso** (SD_MODE) e volume confortável.
+4. Servos sem o braço: `servo 50 50`, `servo 130 130`, `gesture sim`, `gesture nao` (devem parar nos limites).
+5. Máquina de estados: falar sem "Jaspy" não deve acordar a câmera (`stats` → `camera:0`) nem mexer o pescoço.
+6. Conversa completa e ações (música, YouTube, aula, uma tarefa simples para o agente).
 
-### 0.4 Cérebro: Sonnet + linguagem telegráfica
-- `--modelo sonnet` é o padrão. System prompt curto e com acentos: frases de 3 a 10 palavras, estilo
-  "robô/homem das cavernas" ("Brasília capital. Fácil."), sem abreviações escritas.
-- Resposta numa linha **`G|fala`** (G = `s`/`n`/`c`/`0` = sim/não/curioso/nenhum) em vez de JSON:
-  menos tokens. O `parse_reply` aceita também o JSON antigo e texto solto, e **expande abreviações**
-  (vc → você, tb → também…) antes da voz.
-- A mensagem para o Claude ficou compacta: `"fala" | rostos: X | sem foto`.
-- **Aquecimento**: ao iniciar, o `robo.py` faz uma pergunta boba ao Claude, porque a 1ª resposta do
-  Sonnet demora ~15 s fria. O `Brain` tem um lock (uma pergunta por vez).
-- **Silêncio cortado** no começo e no fim da voz do Windows (`trim_silence`).
-- Medido no PC, sem placa (CPU livre): pensar **4,2 s** (mediana), **6 palavras** por resposta (antes
-  ~28), síntese 1,0 s, fala ~4,6 s. Ex.: "Quanto é nove vezes sete?" → "Nove vezes sete, sessenta e três."
+### 0.5 Primeira gravação e ensaio na XIAO (30/11/2026, MAC `94:A9:90:DF:61:58`)
 
-### 0.5 Para testar quando a XIAO estiver no USB
-1. `pio run -t upload` em `cam/` (ambiente `xiao_sense`). Se a gravação não começar: segure **BOOT**,
-   aperte **RESET**, solte o BOOT e grave de novo.
-2. `ponte\.venv\Scripts\python ferramentas\ler_serial.py 40 --reset`: ver o boot, "Sensor PID" (OV2640
-   = 0x26, OV3660 = 0x3660) e o cadastro.
-3. `ferramentas\testar_usb.py`: foto, taxa do mic (16 k/s) e **autoteste acústico** (tom de 1 kHz).
-4. `ferramentas\ruido_mic.py` e `robo.py --nivel`: calibrar `MIC_GAIN` (o ruído de fundo deve ficar
-   bem abaixo da fala; o detector de voz se calibra sozinho a partir daí).
-5. `robo.py --autoteste "Oi robô|Qual é a capital do Brasil?"` com o mic perto do alto-falante, e depois
-   uma conversa de verdade.
-6. Se a imagem vier de ponta-cabeça (OV2640 da Sense), ajustar `set_vflip`/`set_hmirror` no `init_camera()`.
+**Gravar sem botão:** `python ferramentas/gravar_auto.py` (compila e grava; `--sem-compilar` só grava).
+Ele espera a placa aparecer como `303A:1001`, manda na hora a sequência DTR/RTS que segura o chip em modo de
+gravação e chama o esptool. Precisa do **esptool ≥ 4.6** (`pip install "esptool>=4.8,<5"`): o 4.5.1 do
+PlatformIO não desliga o watchdog do chip na USB nativa e a gravação caía em ~9 s. Com este firmware a placa
+regrava sozinha (medido 2×, ~40 s cada). Só a 1ª vez, vindo de um firmware com TinyUSB, precisou de um
+replugue do cabo (sem BOOT).
+
+| Teste | Resultado medido |
+| --- | --- |
+| Boot e autoteste de rosto | ✅ 0,61 / 0,92 / 0,58 → Mestre; RAM interna livre 108 KB (câmera dormindo) |
+| Comandos PC → placa | ✅ 10 de 10 `stats`, 0 quadros corrompidos (**depois** de mandar cada quadro numa escrita só, `link.cpp`) |
+| Microfone PDM | ✅ 16.005 amostras/s; silêncio: RMS 30, pico 238. `MIC_GAIN` ainda não calibrado com voz |
+| Câmera | ✅ OV3660, acorda em 382 ms; 6 de 6 fotos (~8 KB) em 0,1–0,2 s; ~10 fps com o detector |
+| Servos (só o PWM, sem medir o movimento físico) | ✅ `servo 70 90` → 70; 70→110 percorreu 35° em 3,5 s (10°/s); `servo 20 170` → **50 / 130** (limite); `sim` e `nao` mexem tilt e pan |
+| "Hmmm" | ✅ `falando=1` durante o som; não conferido de ouvido |
+| Conversa (`robo.py --texto`) | ✅ hora local em 0,1 s; "o que você está vendo" com foto em 2,6 s; pergunta livre em 1,1 s; estados DORMINDO→ATENTO→FALANDO→CONVERSA→DORMINDO |
+| Voz | edge-tts (sem chave ElevenLabs): 2–5 s para sintetizar cada fala |
+
+Correções deste ensaio: escrita única por quadro (`cam/src/link.cpp`); leitor do PC que se ressincroniza
+quando um quadro chega estragado e foto com nova tentativa (`ponte/link_usb.py` — antes, uma foto corrompida
+calava todas as respostas seguintes); `claude` achado também dentro da extensão do VS Code
+(`acoes.achar_claude`); pescoço lento (`SERVO_STEP_*` 0,2/0,4 = 10/20 °/s, pedido do dono) e cada passo de
+gesto espera o anterior chegar.
+
+**Falta:** ouvir o alto-falante (volume, chiado em repouso), servos com o pescoço montado (sentido
+`PAN_DIR/TILT_DIR`), calibrar `MIC_GAIN` falando, ações (música, YouTube, aula, agente).
 
 ---
+
+> O restante deste relatório descreve a montagem **anterior** (Freenove ESP32-S3 CAM + INMP441, nomes
+> "Rapaz bonito e inteligente"/"Creatura"). Continua válido para o protocolo USB, medições e histórico.
 
 ## 1. Objetivo do projeto (o que o usuário pediu)
 

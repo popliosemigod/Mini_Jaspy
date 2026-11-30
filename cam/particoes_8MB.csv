@@ -1,0 +1,6 @@
+# Particoes para 8 MB de flash (XIAO ESP32-S3): um app grande, sem OTA.
+# Name,   Type, SubType,  Offset,   Size
+nvs,      data, nvs,      0x9000,   0x5000,
+app0,     app,  factory,  0x10000,  0x6E0000,
+spiffs,   data, spiffs,   0x6F0000, 0x100000,
+coredump, data, coredump, 0x7F0000, 0x10000,
