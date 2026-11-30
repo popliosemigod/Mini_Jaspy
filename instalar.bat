@@ -12,7 +12,7 @@ echo === 2/4 Ambiente da ponte (ponte\.venv) ===
 if exist ponte\.venv rmdir /s /q ponte\.venv
 python -m venv ponte\.venv || (echo [ERRO] falha ao criar o venv & pause & exit /b 1)
 ponte\.venv\Scripts\python -m pip install --upgrade pip
-ponte\.venv\Scripts\python -m pip install faster-whisper numpy pyserial edge-tts miniaudio yt-dlp || (echo [ERRO] falha no pip install & pause & exit /b 1)
+ponte\.venv\Scripts\python -m pip install faster-whisper numpy pyserial edge-tts miniaudio yt-dlp "esptool>=4.8,<5" || (echo [ERRO] falha no pip install & pause & exit /b 1)
 
 echo === 3/4 Baixando os modelos Whisper small (~480 MB) e tiny (~75 MB, palavra "Jaspy"), so na primeira vez ===
 ponte\.venv\Scripts\python -c "from faster_whisper import WhisperModel; [WhisperModel(m, device='cpu', compute_type='int8', download_root=r'ponte\modelos') for m in ('small','tiny')]; print('Whisper OK')"
@@ -25,6 +25,9 @@ if exist "%ProgramFiles%\Google\Chrome\Application\chrome.exe" (echo Chrome: OK)
 where pio >nul 2>nul || if not exist "%USERPROFILE%\.platformio\penv\Scripts\pio.exe" echo [AVISO] PlatformIO nao encontrado: so e necessario para REGRAVAR a placa ^(instale a extensao PlatformIO IDE no VS Code^).
 ponte\.venv\Scripts\python -c "import serial.tools.list_ports as l; p=[x.device for x in l.comports() if x.vid in (0x303A, 0x1A86)]; print('Placa (XIAO ESP32-S3) em: ' + (', '.join(p) if p else 'NAO ENCONTRADA - conecte o cabo USB-C (de dados, nao so de carga)'))"
 
+echo.
+echo Para regravar a placa (sem botao, sem desplugar):
+echo    ponte\.venv\Scripts\python ferramentas\gravar_auto.py
 echo.
 echo Pronto! Para conversar com o robo:
 echo    ponte\.venv\Scripts\python ponte\robo.py

@@ -669,6 +669,13 @@ class Estado:
             if self.robot:
                 self.robot.wake(int(self.janela * 1000))   # camera fica so durante a janela
 
+    def voz_comecou(self):
+        """Comecou a falar dentro da janela: ela fica aberta ate a frase acabar (o Ears corta em 15 s).
+        Antes (30/11/2026) a janela fechava no meio da frase e a pergunta sem 'Jaspy' se perdia."""
+        with self.lock:
+            if self.nome == "CONVERSA" and time.time() < self.ate:
+                self.ate = time.time() + 20
+
     def em_conversa(self):
         return self.nome in ("ATENTO", "FALANDO") or time.time() < self.ate
 
@@ -700,7 +707,7 @@ def main():
     ap.add_argument("--whisper", default="small", help="tamanho do Whisper: base, small, medium")
     ap.add_argument("--silencio", type=float, default=2.0, help="segundos de silencio que encerram a frase (padrao 2)")
     ap.add_argument("--sem-palavra", action="store_true", help="responder a tudo, sem precisar dizer 'Jaspy'")
-    ap.add_argument("--janela", type=float, default=8.0,
+    ap.add_argument("--janela", type=float, default=15.0,
                     help="segundos apos o Jaspy falar em que nao precisa dizer 'Jaspy' de novo")
     ap.add_argument("--texto", action="store_true", help="digitar em vez de falar no microfone")
     ap.add_argument("--falar-no-pc", action="store_true", help="tocar a voz no alto-falante do PC")
@@ -718,7 +725,16 @@ def main():
             robot = UsbRobot(args.porta, on_log=(lambda t: log("[placa]", t)) if args.logs_placa else None)
             st = robot.stats(3)
             if st is None:
-                log(f"Porta {robot.port} aberta, mas a placa nao respondeu. Ela esta com o firmware do Jaspy?")
+                # entrada da USB travada (visto em 30/11/2026): reinicia pelo cabo e tenta de novo
+                robot.reiniciar_placa()
+                for _ in range(40):          # o boot (cadastro do rosto) leva ~20 s
+                    time.sleep(1)
+                    st = robot.stats(1)
+                    if st is not None:
+                        break
+            if st is None:
+                log(f"Porta {robot.port} aberta, mas a placa nao respondeu nem depois de reiniciar. "
+                    "Ela esta com o firmware do Jaspy? (ferramentas\\gravar_auto.py grava)")
                 sys.exit(1)
             log(f"Placa '{st.get('placa', '?')}' conectada pelo USB ({robot.port}). "
                 f"Volume {st.get('volume', '?')}% (teto {st.get('volume_max', '?')}%).")
@@ -744,6 +760,7 @@ def main():
             log("Seguindo so com teclado + voz no PC (sem camera).")
 
     heard_q = queue.Queue()
+    estado_ref = []      # o Estado nasce depois dos ouvidos; o Ears o avisa quando alguem comeca a falar
     ears = None
     pool = concurrent.futures.ThreadPoolExecutor(2)
     wake_on = not args.sem_palavra
@@ -755,7 +772,8 @@ def main():
             return {"text": pool.submit(stt, pcm),
                     "wake": pool.submit(lambda: tem_wake(stt_wake(pcm[: RATE * 3]))) if stt_wake else None}
 
-        ears = Ears(robot, heard_q, silence=args.silencio, speculate=speculate, show_level=args.nivel)
+        ears = Ears(robot, heard_q, silence=args.silencio, speculate=speculate, show_level=args.nivel,
+                    on_speech_start=lambda: estado_ref and estado_ref[0].voz_comecou())
         ears.start()
 
     on_pc = args.falar_no_pc or robot is None
@@ -766,6 +784,7 @@ def main():
     think = Thinking(robot if not on_pc else None)
     apresentador = None
     estado = Estado(robot, args.janela, ocupado=lambda: bool(apresentador and apresentador.rodando))
+    estado_ref.append(estado)
 
     def falar(texto):
         estado.falando()

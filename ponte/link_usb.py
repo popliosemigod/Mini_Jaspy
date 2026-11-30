@@ -41,6 +41,8 @@ class UsbRobot:
         self._faces = None; self._faces_ev = threading.Event()
         self._stats = None; self._stats_ev = threading.Event()
         self.bad_frames = 0
+        self.ultimo_mic = time.time()   # ultimo quadro 'M' recebido (vigia do link)
+        self.reinicios = 0
         threading.Thread(target=self._rx, daemon=True).start()
         threading.Thread(target=self._keepalive, daemon=True).start()
         self.host = f"USB {self.port}"
@@ -137,6 +139,7 @@ class UsbRobot:
 
     def _dispatch(self, typ, p):
         if typ == "M":
+            self.ultimo_mic = time.time()
             if self._mic_wanted:
                 try:
                     self.mic_q.put_nowait(p)
@@ -159,13 +162,36 @@ class UsbRobot:
                 self._stats = None
             self._stats_ev.set()
 
+    def reiniciar_placa(self):
+        """Reinicia o chip pelo proprio cabo (sem botao), como o esptool faz: RTS alto com DTR baixo.
+        No Windows o RTS so e aplicado junto com o DTR, por isso o DTR e reescrito depois de cada RTS."""
+        self.reinicios += 1
+        self.on_log(f"[link] placa sem responder: reiniciando pelo cabo (vez {self.reinicios})")
+        with self.tx_lock:
+            try:
+                self.ser.dtr = False
+                self.ser.rts = True; self.ser.dtr = self.ser.dtr
+                time.sleep(0.1)
+                self.ser.rts = False; self.ser.dtr = self.ser.dtr
+            except Exception:
+                pass   # a porta ja caiu: o _rx reabre quando a placa voltar
+
     def _keepalive(self):
+        # Vigia: em 30/11/2026 a entrada da USB nativa travou uma vez (a placa mandava log, mas nao recebia
+        # mais nada); so voltou reiniciando pelo cabo. Se o microfone foi pedido e parou de chegar, e a
+        # placa nao responde 'stats', o PC reinicia a placa sozinho - ninguem precisa desplugar.
+        ultimo_reinicio = 0.0
         while True:
             if self._mic_wanted:
                 try:
                     self.cmd("mic 1")
                 except Exception:
                     pass
+                if time.time() - self.ultimo_mic > 8 and time.time() - ultimo_reinicio > 60:
+                    if self.stats(2) is None:
+                        ultimo_reinicio = time.time()
+                        self.reiniciar_placa()
+                        self.ultimo_mic = time.time() + 30   # boot (cadastro do rosto) leva ~20 s
             time.sleep(1.5)
 
     # ---------------- interface do robo ----------------
@@ -238,6 +264,8 @@ class UsbRobot:
 
     def mic_chunks(self):
         """Gerador de PCM do microfone (blocos de 20 ms)."""
+        if not self._mic_wanted:            # o Ears reconecta a cada 3 s sem audio: nao zera o vigia
+            self.ultimo_mic = time.time()
         self._mic_wanted = True
         self.cmd("mic 1")
         while True:

@@ -13,6 +13,6 @@ port = args[1] if len(args) > 1 else None
 r = UsbRobot(port, on_log=lambda t: print(time.strftime("%H:%M:%S"), t, flush=True))
 print("porta:", r.port)
 if "--reset" in sys.argv:
-    r.ser.rts = True; time.sleep(0.1); r.ser.rts = False
+    r.reiniciar_placa()   # RTS sozinho nao reinicia no Windows (30/11/2026); ver link_usb.reiniciar_placa
 time.sleep(secs)
 print("estatisticas:", r.stats())

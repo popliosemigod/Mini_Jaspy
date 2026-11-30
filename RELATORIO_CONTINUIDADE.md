@@ -10,12 +10,13 @@
 > 2. Crie `cam/src/wifi_redes.h` a partir de `cam/src/wifi_redes_exemplo.h` (opcional: Wi-Fi só serve à página da câmera).
 > 3. Fotos de cadastro (fora do GitHub) em `fotos_cadastro/` →
 >    `python ferramentas/converter_fotos.py fotos_cadastro cam/data`. Sem elas todo mundo vira "Estranho".
-> 4. **Grave a XIAO**: `pio run -t upload` em `cam/` (ambiente padrão `xiao_s3_sense`).
-> 5. `ponte\.venv\Scripts\python ponte\robo.py` e diga "Jaspy, que horas são?".
+> 4. **Grave a XIAO sem botão**: `ponte\.venv\Scripts\python ferramentas\gravar_auto.py` (compila e grava; §0.5).
+> 5. **Checagem de 1 minuto**: `ponte\.venv\Scripts\python ferramentas\checagem.py` → "TUDO OK" (§0.6).
+> 6. `ponte\.venv\Scripts\python ponte\robo.py` e diga "Jaspy, que horas são?".
 
 ---
 
-## 0. Atualização 2026-11-30 — Jaspy na XIAO ESP32-S3 Sense (🟡 nada disto foi testado na placa ainda)
+## 0. Atualização 2026-11-30 — Jaspy na XIAO ESP32-S3 Sense (✅ gravado e ensaiado na placa: §0.5 e §0.6)
 
 Feito sem acesso à placa e sem conseguir compilar no ambiente da nuvem (sem acesso ao registro do
 PlatformIO). **Primeira tarefa na máquina: `pio run` em `cam/`, corrigir o que o compilador apontar, gravar e testar.**
@@ -41,8 +42,8 @@ PlatformIO). **Primeira tarefa na máquina: `pio run` em `cam/`, corrigir o que 
 
 ### 0.2 Ponte (`ponte/`)
 - `robo.py`: persona Jaspy (rústica, ≤ 15 palavras, "Mestre"/"Estranho", nunca "não posso"), JSON com `acao`.
-  Palavra **"Jaspy"** obrigatória (Whisper `tiny` confere em paralelo; `--sem-palavra` desliga), janela de 8 s
-  sem repetir o nome. Frase fecha com **2 s de silêncio** (`--silencio`), mas a transcrição começa com 0,7 s.
+  Palavra **"Jaspy"** obrigatória (Whisper `tiny` confere em paralelo; `--sem-palavra` desliga), janela de 15 s
+  sem repetir o nome (era 8 s; §0.6). Frase fecha com **2 s de silêncio** (`--silencio`), mas a transcrição começa com 0,7 s.
   "Hmmm" na placa no fim do silêncio e a cada ~5 s se demorar. Respostas locais (hora, data, volume, tocar
   música, abrir no YouTube, pausar) sem passar pelo Claude. Sem internet: frase de aviso. Processo do Claude
   reiniciado a cada 30 turnos (§9.4).
@@ -95,8 +96,36 @@ calava todas as respostas seguintes); `claude` achado também dentro da extensã
 (`acoes.achar_claude`); pescoço lento (`SERVO_STEP_*` 0,2/0,4 = 10/20 °/s, pedido do dono) e cada passo de
 gesto espera o anterior chegar.
 
-**Falta:** ouvir o alto-falante (volume, chiado em repouso), servos com o pescoço montado (sentido
-`PAN_DIR/TILT_DIR`), calibrar `MIC_GAIN` falando, ações (música, YouTube, aula, agente).
+### 0.6 Ensaio por voz (30/11/2026, à noite)
+
+**Checagem de 1 minuto antes de qualquer sessão:** `ponte\.venv\Scripts\python ferramentas\checagem.py`
+(feche o robo.py). Mede link, comandos, microfone, câmera, **alto-falante pelo próprio microfone da placa**
+(modo eco: o bipe precisa sair bem acima do silêncio) e pescoço. Última saída: TUDO OK — 10/10 comandos,
+3/3 fotos, bipe 1 kHz a 30% = nível 218 contra silêncio 12, pan 90→109→90.
+
+| Teste por voz (`robo.py`, sem `--texto`) | Resultado medido |
+| --- | --- |
+| Palavra "Jaspy" | ✅ acorda (DORMINDO→ATENTO), "Hmmm" na placa, câmera acorda em 382 ms |
+| Transcrição | ✅ "Jaspy, boa noite.", "Jaspy, tocar November Rain." corretas; ruído/música viram "" e são ignorados |
+| Resposta | ✅ Claude (haiku) 0,9–1,1 s; repertório local (música, "Jaspy." → "sim?") 0,0 s |
+| Fim da fala → resposta pronta | 1,1–2,8 s (a 1ª da sessão: 6,1 s); + 1,7–2,6 s de edge-tts até começar a falar |
+| Alto-falante | ✅ voz "perfeita" para o dono **depois de corrigir a fiação do MAX98357A** (antes: placa tocava, nada saía; bipe = silêncio no microfone) |
+| Música | ✅ abriu o YouTube no PC; a 1ª vez levou 7 s porque instalou o yt-dlp |
+
+**Problemas e correções:**
+- **Amplificador sem som** = fiação (o software tocava os pacotes até o fim). Diagnóstico sem ouvido: modo eco
+  + bipe e medir o nível no microfone da placa (agora no `checagem.py`).
+- **Janela de conversa fechava no meio da frase** (8 s contados do fim da resposta). Agora a voz que começa
+  dentro da janela a mantém aberta até a frase acabar (`Estado.voz_comecou`), e o padrão é 15 s (`--janela`).
+- **Entrada da USB nativa travou uma vez** (a placa mandava log, mas não recebia comandos; foi no momento em
+  que a fiação foi mexida, causa não confirmada). Agora o `link_usb.py` vigia: microfone pedido e parado
+  há 8 s + `stats` sem resposta → **reinicia a placa pelo cabo** (`reiniciar_placa`, RTS com DTR reescrito —
+  no Windows o RTS sozinho não reiniciava). Ensaiado com trava simulada: reiniciou em 11 s, microfone de volta
+  20 s depois (boot com cadastro do rosto ≈ 20 s). O `robo.py` faz o mesmo se a placa não responder ao abrir.
+- `instalar.bat` instala também o `esptool>=4.8` (gravação sem botão).
+
+**Falta:** servos com o pescoço montado (sentido `PAN_DIR/TILT_DIR`), calibrar `MIC_GAIN` falando
+(`--nivel`), chiado em repouso conferido de ouvido, aula e agente por voz, chave ElevenLabs (voz mais rápida).
 
 ---
 
