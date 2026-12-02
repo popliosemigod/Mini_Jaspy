@@ -577,10 +577,10 @@ static void cmd_task(void *) {
       bool sta = WiFi.status() == WL_CONNECTED;
       snprintf(b, sizeof(b),
                "{\"uptime_s\":%lu,\"wifi\":%d,\"rede\":\"%s\",\"ip\":\"%s\",\"ap\":%d,\"ap_rede\":\"%s\",\"ap_senha\":\"%s\","
-               "\"ap_ip\":\"%s\",\"rssi\":%d,\"ram_interna\":%u,\"camera\":%d,%s}",
+               "\"ap_ip\":\"%s\",\"rssi\":%d,\"ram_interna\":%u,\"camera\":%d,\"boot_motivo\":%d,%s}",
                millis() / 1000, sta, sta ? WiFi.SSID().c_str() : "", WiFi.localIP().toString().c_str(), ap_on,
                AP_SSID, AP_PASS, WiFi.softAPIP().toString().c_str(), WiFi.RSSI(),
-               heap_caps_get_free_size(MALLOC_CAP_INTERNAL), camera_on, m);
+               heap_caps_get_free_size(MALLOC_CAP_INTERNAL), camera_on, (int)esp_reset_reason(), m);
       link_send('S', b, strlen(b));
     }
   }
@@ -590,6 +590,12 @@ void setup() {
   link_begin();
   delay(200);
   LOGF("Jaspy iniciando (%s): camera com reconhecimento facial...", BOARD_NAME);
+  // Por que reiniciou? (02/12/2026: a placa travou 2x com o USB mudo; sem isto so dava para adivinhar)
+  static const char *MOTIVOS[] = {"desconhecido", "ligou", "externo", "software", "panico (erro)",
+                                  "watchdog int", "watchdog tarefa", "watchdog", "deep sleep",
+                                  "QUEDA DE TENSAO (brownout)", "SDIO"};
+  int motivo = (int)esp_reset_reason();
+  LOGF("[boot] motivo do reinicio: %s (%d)", motivo < 11 ? MOTIVOS[motivo] : "?", motivo);
   while (!init_camera()) delay(2000);
   camera_on = true;
   vision_wake(3000);  // so o teste do boot; depois dorme ate o PC pedir (ouviu "Jaspy")

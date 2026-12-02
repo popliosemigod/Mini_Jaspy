@@ -242,9 +242,12 @@ def achar_chrome():
     return next((c for c in cands if c and os.path.exists(c)), None)
 
 
-def abrir_no_chrome(url, nova_janela=False):
+def abrir_no_chrome(url, nova_janela=False, janela_cheia=False):
     chrome = achar_chrome()
-    if chrome:
+    if chrome and janela_cheia:   # janela propria, sem abas nem barra, maximizada (camera ao vivo)
+        subprocess.Popen([chrome, f"--app={url}", "--start-maximized"],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    elif chrome:
         subprocess.Popen([chrome] + (["--new-window"] if nova_janela else []) + [url],
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     else:
@@ -377,7 +380,7 @@ class Executor:
                 url = self.abrir_camera() if getattr(self, "abrir_camera", None) else None
                 if not url:
                     raise RuntimeError("camera ao vivo indisponivel (sem placa)")
-                abrir_no_chrome(url, nova_janela=True)
+                abrir_no_chrome(url, janela_cheia=True)
             elif tipo in ("youtube", "video"):
                 abrir_no_chrome(youtube_primeiro(onde_tocar(acao.get("busca") or "")[0]))
             elif tipo == "abrir":

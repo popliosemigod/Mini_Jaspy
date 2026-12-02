@@ -34,3 +34,4 @@ ponte/.env
 .env
 ponte/cache_voz/
 ponte/oficina/
+ponte/.parar

@@ -570,10 +570,12 @@ class CameraAoVivo:
     acordada so enquanto a pagina estiver aberta."""
 
     PORTA = 8766
+    # a imagem e 320x240 (tamanho do reconhecimento de rosto): a pagina amplia para a tela toda
+    # (02/12/2026: "estou vendo uma telinha minuscula"); dois cliques = tela cheia
     PAGINA = (b"<!doctype html><meta charset=utf-8><title>Camera do Jaspy</title>"
-              b"<style>body{margin:0;background:#111;display:grid;place-items:center;height:100vh}"
-              b"img{max-width:100vw;max-height:100vh;image-rendering:auto}</style>"
-              b"<img src=/ao-vivo alt='camera do Jaspy'>")
+              b"<style>html,body{margin:0;height:100%;background:#000;overflow:hidden}"
+              b"img{width:100vw;height:100vh;object-fit:contain;display:block}</style>"
+              b"<img src=/ao-vivo alt='camera do Jaspy' ondblclick='document.documentElement.requestFullscreen()'>")
 
     def __init__(self, robot):
         self.robot, self.srv = robot, None
@@ -790,6 +792,10 @@ def main():
             from link_usb import UsbRobot
             robot = UsbRobot(args.porta, on_log=(lambda t: log("[placa]", t)) if args.logs_placa else None)
             st = robot.stats(3)
+            for _ in range(22):              # talvez ainda esteja no boot (~20 s): espera antes de reiniciar
+                if st is not None:
+                    break
+                st = robot.stats(1)
             if st is None:
                 # entrada da USB travada (visto em 30/11/2026): reinicia pelo cabo e tenta de novo
                 robot.reiniciar_placa()
@@ -803,6 +809,10 @@ def main():
                     "Ela esta com o firmware do Jaspy? (ferramentas\\gravar_auto.py grava)")
                 sys.exit(1)
             robot.echo(False)   # robo.py fechado no meio de uma musica deixa o eco ligado na placa
+            motivo = {1: "ligou", 3: "reinicio pelo software/cabo", 4: "PANICO (erro no firmware)",
+                      5: "WATCHDOG", 6: "WATCHDOG", 7: "WATCHDOG", 9: "QUEDA DE TENSAO (brownout)"}.get(
+                st.get("boot_motivo"), f"codigo {st.get('boot_motivo')}")
+            log(f"Placa ligada ha {st.get('uptime_s')} s; ultimo reinicio: {motivo}")
             log(f"Placa '{st.get('placa', '?')}' conectada pelo USB ({robot.port}). "
                 f"Volume {st.get('volume', '?')}% (teto {st.get('volume_max', '?')}%).")
             if st.get("wifi"):
@@ -880,6 +890,32 @@ def main():
                       else ("Diga \"Jaspy, ...\" (Ctrl+C sai)." if wake_on else "Pode falar (Ctrl+C sai).")))
     if not args.texto:
         falar("Jaspy pronto.")
+    def encerrar(motivo):
+        """Sai sem deixar a placa no meio de uma transmissao. Matar o processo com a camera mandando
+        imagem pelo cabo travou o USB da placa (02/12/2026, so voltou desplugando)."""
+        log(f"[saida] {motivo}: desligando musica, camera e microfone antes de fechar a porta")
+        try:
+            if musica: musica.parar()
+            if robot is not None:
+                robot.mic_stop(); robot.echo(False); robot.track(False); robot.sleep_camera()
+                time.sleep(0.5)
+                if hasattr(robot, "ser"):
+                    robot.ser.close()
+        except Exception as e:
+            log("[saida] erro ao encerrar:", e)
+        os._exit(0)
+
+    arquivo_parar = os.path.join(HERE, ".parar")   # quem quiser reiniciar o robo cria este arquivo
+    if os.path.exists(arquivo_parar):
+        os.remove(arquivo_parar)
+
+    def vigia_parar():
+        while not os.path.exists(arquivo_parar):
+            time.sleep(0.5)
+        os.remove(arquivo_parar)
+        encerrar("pedido de parada (ponte/.parar)")
+    threading.Thread(target=vigia_parar, daemon=True).start()
+
     retomar = False
     while True:
         seen = {}
@@ -922,6 +958,8 @@ def main():
                     retomar = bool(musica and musica.pausar())
                     woke = True; estado.acordar(); think.start()   # o checador rapido errou, o Whisper grande ouviu
         except (KeyboardInterrupt, EOFError):
+            if not auto_results:
+                encerrar("Ctrl+C")
             break
         if not heard or not woke:
             if heard:

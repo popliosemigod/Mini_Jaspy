@@ -43,6 +43,7 @@ class UsbRobot:
         self.bad_frames = 0
         self.ultimo_mic = time.time()   # ultimo quadro 'M' recebido (vigia do link)
         self.reinicios = 0
+        self.escrita_travada = False
         threading.Thread(target=self._rx, daemon=True).start()
         threading.Thread(target=self._keepalive, daemon=True).start()
         self.host = f"USB {self.port}"
@@ -50,6 +51,9 @@ class UsbRobot:
     def _open(self):
         s = serial.Serial()
         s.port, s.baudrate, s.timeout = self.port, BAUD, 0.1
+        # escrita com prazo: em 02/12/2026 a placa parou de ler, o write ficou preso para sempre segurando
+        # o tx_lock, e o proprio vigia travou esperando a vez dele (nao reiniciou nada)
+        s.write_timeout = 1.0
         s.dtr = False; s.rts = False  # nao reinicia a placa ao abrir
         s.open()
         return s
@@ -81,6 +85,8 @@ class UsbRobot:
         with self.tx_lock:
             try:
                 self.ser.write(frame)
+            except serial.SerialTimeoutException:
+                self.escrita_travada = True   # a placa parou de ler: o vigia reinicia
             except Exception:
                 pass   # porta caiu (placa reiniciando): o _rx reabre
 
@@ -188,7 +194,8 @@ class UsbRobot:
                 except Exception:
                     pass
                 if time.time() - self.ultimo_mic > 8 and time.time() - ultimo_reinicio > 60:
-                    if self.stats(2) is None:
+                    if self.escrita_travada or self.stats(2) is None:
+                        self.escrita_travada = False
                         ultimo_reinicio = time.time()
                         self.reiniciar_placa()
                         self.ultimo_mic = time.time() + 30   # boot (cadastro do rosto) leva ~20 s
