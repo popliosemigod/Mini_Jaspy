@@ -12,7 +12,7 @@ echo === 2/4 Ambiente da ponte (ponte\.venv) ===
 if exist ponte\.venv rmdir /s /q ponte\.venv
 python -m venv ponte\.venv || (echo [ERRO] falha ao criar o venv & pause & exit /b 1)
 ponte\.venv\Scripts\python -m pip install --upgrade pip
-ponte\.venv\Scripts\python -m pip install faster-whisper numpy pyserial edge-tts miniaudio yt-dlp "esptool>=4.8,<5" || (echo [ERRO] falha no pip install & pause & exit /b 1)
+ponte\.venv\Scripts\python -m pip install faster-whisper numpy pyserial edge-tts miniaudio yt-dlp imageio-ffmpeg "esptool>=4.8,<5" || (echo [ERRO] falha no pip install & pause & exit /b 1)
 
 echo === 3/4 Baixando os modelos Whisper small (~480 MB) e tiny (~75 MB, palavra "Jaspy"), so na primeira vez ===
 ponte\.venv\Scripts\python -c "from faster_whisper import WhisperModel; [WhisperModel(m, device='cpu', compute_type='int8', download_root=r'ponte\modelos') for m in ('small','tiny')]; print('Whisper OK')"

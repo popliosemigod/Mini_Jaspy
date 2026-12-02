@@ -127,6 +127,27 @@ gesto espera o anterior chegar.
 **Falta:** servos com o pescoço montado (sentido `PAN_DIR/TILT_DIR`), calibrar `MIC_GAIN` falando
 (`--nivel`), chiado em repouso conferido de ouvido, aula e agente por voz, chave ElevenLabs (voz mais rápida).
 
+### 0.7 Música no alto-falante do Jaspy (02/12/2026)
+
+- **"Toca X" agora sai pelo robô** (`MusicaNoRobo` em `ponte/acoes.py`): yt-dlp acha o áudio, o ffmpeg do
+  `imageio-ffmpeg` converte para PCM 16 kHz e o PC manda pelo cabo, 1 s à frente do tempo real. Filtro:
+  pula o silêncio de abertura do vídeo (Roots: 10 s mudos), corta < 150 Hz e normaliza (`dynaudnorm`; o áudio
+  do YouTube vinha com RMS ~1.500/32.767). "No YouTube/no computador/vídeo" continua abrindo no Chrome.
+- Medido no microfone da placa (volume 30%): tocando 245, pausado 52, retomado do segundo 10 = 199, parado 54.
+  Ao vivo: "Jaspy, parar música e procurar no Google..." foi ouvido **por cima da música**.
+- Durante a música o microfone fica aberto (eco); "Jaspy, ..." pausa, ele responde e a música volta do ponto;
+  "para/pausa" param, "continua" retoma, "parar a música e ..." para de vez. A janela de conversa não vale
+  enquanto toca (a letra não vira pedido). `robo.py` desliga o eco ao abrir.
+- Corrigidos no mesmo ensaio: volume nas duas ordens ("aumenta o seu volume", "volume para 100");
+  "no YouTube"/"no seu alto-falante" saem da busca; `is_visual` por palavra inteira (antes "foto" em
+  "procurar a foto de X" tirava foto: +8 s); prompt sabe que o pescoço já segue o rosto (antes abriu uma
+  tarefa para "programar" o rastreio) e prefere a ação direta à "tarefa" lenta.
+- **Pescoço não se mexe** com PWM 50→129 / 60→119 saindo (`ferramentas/teste_pescoco.py`, que anuncia cada
+  movimento em voz alta). Placa não reinicia durante o teste. Suspeita: GND comum entre o regulador das 18650
+  e a XIAO, ou fio de sinal fora do D0/D1. **Não resolvido.**
+- Placa travou uma vez na abertura da porta ("dispositivo não está funcionando") e só voltou com replugue;
+  desabilitar/habilitar o dispositivo no Windows **piorou** (ele some). Não repetir isso.
+
 ---
 
 > O restante deste relatório descreve a montagem **anterior** (Freenove ESP32-S3 CAM + INMP441, nomes

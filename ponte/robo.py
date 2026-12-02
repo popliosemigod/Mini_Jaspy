@@ -50,16 +50,19 @@ reconhecimento facial; quando a pergunta e sobre o que voce ve, vem tambem uma f
 Responda SEMPRE e SOMENTE com um JSON valido, sem nada antes ou depois:
 {"fala": "...", "gesto": "nenhum", "olhar": null, "acao": null}
 - "gesto": "sim" (acenar), "nao" (balancar), "curioso" (inclinar), "centro" ou "nenhum".
-- "olhar": null, ou {"pan": 50-130, "tilt": 50-130} (90/90 = frente). Normalmente null (o pescoco segue o rosto).
+- "olhar": null, ou {"pan": 50-130, "tilt": 50-130} (90/90 = frente). Normalmente null: o pescoco JA SEGUE
+  O ROSTO sozinho durante a conversa (firmware). Pedido de "seguir meu rosto" = so responder, sem acao.
 - "acao": null ou um destes:
-  {"tipo": "musica", "busca": "nome da musica e artista"}      toca no YouTube pelo Chrome
+  {"tipo": "musica", "busca": "musica e artista", "onde": "robo"}   toca NO SEU ALTO-FALANTE (padrao). "pausar"
+       e "continuar" (acao midia) controlam essa musica. Use "onde": "pc" so se pedirem no computador/YouTube/tela
   {"tipo": "youtube", "busca": "o que procurar"}               abre o primeiro video
   {"tipo": "abrir", "url": "https://..."}                      abre site no Chrome
   {"tipo": "pesquisar", "busca": "..."}                        pesquisa no Google pelo Chrome
   {"tipo": "midia", "comando": "pausar|continuar|proxima|anterior|volume_pc_mais|volume_pc_menos"}
   {"tipo": "volume", "valor": 0-100 | "mais" | "menos"}        volume da sua voz
   {"tipo": "apresentacao", "tema": "...", "publico": "..."}    cria slides, abre no Chrome e voce explica como professor
-  {"tipo": "tarefa", "pedido": "descricao completa do que fazer no computador"}
+  {"tipo": "tarefa", "pedido": "descricao completa do que fazer no computador"}  (lenta: so se nada acima servir)
+  Pedido duplo ("parar a musica e pesquisar X"): use a acao da outra parte ("pesquisar"); a musica para sozinha.
        para TUDO que nao couber acima: instalar drivers/bibliotecas, criar arquivos, pesquisar e resumir,
        automatizar algo, aprender uma habilidade nova. O Claude Code executa em segundo plano e avisa no fim.
 """
@@ -474,9 +477,18 @@ VISUAL_WORDS = ("ve", "vê", "ver", "vendo", "enxerg", "olha", "camera", "câmer
                 "óculos", "cabelo", "luz")
 
 
+VISUAL_RE = re.compile(r"\b(ve|ves|ver|vendo|enxerg\w*|olh\w*|camera|quem|rosto|cara|mostr\w*|segurando|na mao|"
+                       r"cor|cores|aqui|isso|isto|foto|imagem|pareco|estou|usando|vestindo|bonito|roupa|camisa|"
+                       r"oculos|cabelo|luz)\b")
+# pedido para o computador ("procurar no Google a foto de X", "toca Y") nao e pergunta sobre a camera
+NAO_VISUAL_RE = re.compile(r"\b(pesquis\w*|procur\w*|busca\w*|google|toca\w*|toque|abr[ea]\w*|youtube|musica|video)\b")
+
+
 def is_visual(text):
-    t = " " + text.lower() + " "
-    return any(w in t for w in VISUAL_WORDS)
+    """Pergunta sobre o que a camera ve? Palavra inteira (antes "ve" casava com "vez"/"verde" e "foto" com
+    "procurar a foto de...": tirava foto a toa, +8 s em 02/12/2026)."""
+    t = sem_acento(text)
+    return bool(VISUAL_RE.search(t)) and not NAO_VISUAL_RE.search(t)
 
 
 def parse_reply(txt, voc="Mestre"):
@@ -517,6 +529,7 @@ class Mouth:
         self.robot, self.ears, self.on_pc, self.gain = robot, ears, on_pc, gain
         self.lock = threading.Lock()
         self.last_end = 0.0
+        self.musica = None   # MusicaNoRobo (acoes.py): pausa durante a fala e volta depois
 
     def say(self, text):
         if not text:
@@ -531,6 +544,7 @@ class Mouth:
                 a = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) * self.gain
                 pcm = np.clip(a, -32768, 32767).astype(np.int16).tobytes()
             dur = len(pcm) / 2 / RATE
+            pausou = bool(self.musica and self.musica.pausar())   # aviso no meio da musica: pausa e volta
             if self.ears: self.ears.mute(True)
             try:
                 if self.on_pc or self.robot is None:
@@ -545,6 +559,8 @@ class Mouth:
             finally:
                 if self.ears: self.ears.mute(False)
                 self.last_end = time.time()
+                if pausou:
+                    self.musica.continuar()
 
 
 class Thinking:
@@ -736,6 +752,7 @@ def main():
                 log(f"Porta {robot.port} aberta, mas a placa nao respondeu nem depois de reiniciar. "
                     "Ela esta com o firmware do Jaspy? (ferramentas\\gravar_auto.py grava)")
                 sys.exit(1)
+            robot.echo(False)   # robo.py fechado no meio de uma musica deixa o eco ligado na placa
             log(f"Placa '{st.get('placa', '?')}' conectada pelo USB ({robot.port}). "
                 f"Volume {st.get('volume', '?')}% (teto {st.get('volume_max', '?')}%).")
             if st.get("wifi"):
@@ -796,6 +813,9 @@ def main():
     if robot:
         robot.track(False)   # comeca dormindo: pescoco parado, camera dormindo
     executor = Executor(robot, falar, agente, apresentador)
+    executor.ocupado_falando = lambda: mouth.lock.locked()
+    mouth.musica = executor.musica
+    musica = executor.musica
 
     idle_ev = threading.Event(); idle_ev.set()
     auto_results = []
@@ -808,6 +828,7 @@ def main():
                       else ("Diga \"Jaspy, ...\" (Ctrl+C sai)." if wake_on else "Pode falar (Ctrl+C sai).")))
     if not args.texto:
         falar("Jaspy pronto.")
+    retomar = False
     while True:
         seen = {}
         try:
@@ -824,7 +845,8 @@ def main():
                         if auto_results and auto_results[-1] is None:
                             raise KeyboardInterrupt
                 idle_ev.clear()
-                in_window = estado.em_conversa() or apresentador.rodando
+                # com musica tocando no robo, a janela nao vale: a letra da musica nao e pedido
+                in_window = (estado.em_conversa() and not (musica and musica.tocando)) or apresentador.rodando
                 # "Jaspy" ouvido? (checagem rapida, ja rodando desde o inicio do silencio)
                 woke = (not wake_on) or in_window
                 if not woke and spec.get("wake") is not None:
@@ -833,6 +855,7 @@ def main():
                     except Exception:
                         woke = False
                 if woke:
+                    retomar = bool(musica and musica.pausar())   # "Jaspy" no meio da musica: pausa para ouvir
                     estado.acordar()       # camera + pescoco so agora
                     think.start()          # "Hmmm" na placa ja no fim do silencio
                 if args.salvar_audio:
@@ -844,6 +867,7 @@ def main():
                 if args.nivel: print()
                 log(f"[ouvidos] ({time.time() - t:.1f}s de espera) \"{heard}\"")
                 if heard and not woke and tem_wake(heard):
+                    retomar = bool(musica and musica.pausar())
                     woke = True; estado.acordar(); think.start()   # o checador rapido errou, o Whisper grande ouviu
         except (KeyboardInterrupt, EOFError):
             break
@@ -853,6 +877,11 @@ def main():
             think.stop(); idle_ev.set()
             continue
         pedido = tirar_wake(heard) if wake_on else heard
+        # "parar musica e pesquisar X": a musica para de vez, qualquer que seja a acao escolhida
+        # (02/12/2026: o Claude escolheu "tarefa" e a musica voltou sozinha depois da resposta)
+        if musica and re.search(r"\b(para|parar|pare|desliga|desligar|desligue|chega|tira|tirar)\b.{0,20}"
+                                r"\b(musica|som|isso|essa)\b", sem_acento(pedido)):
+            musica.parar(); retomar = False
         if args.texto:
             estado.acordar()
         # foto (JPEG) so quando a pergunta e sobre o que ele ve; senao, so o resumo dos rostos (vocativo)
@@ -886,6 +915,13 @@ def main():
         if acao:
             executor.executar(acao, voc)   # Chrome/YouTube abrem enquanto ele fala
         falar(r.get("fala", ""))
+        # a musica pausada pelo "Jaspy" volta depois da resposta, a menos que o pedido fosse sobre ela
+        sobre_musica = isinstance(acao, dict) and (acao.get("tipo") == "musica" or
+                                                   (acao.get("tipo") == "midia" and acao.get("comando") in
+                                                    ("pausar", "continuar", "proxima")))
+        if retomar and musica and not sobre_musica:
+            musica.continuar()
+        retomar = False
         idle_ev.set()
 
     if auto_results:
