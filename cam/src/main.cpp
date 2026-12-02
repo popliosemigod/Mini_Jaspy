@@ -588,6 +588,7 @@ static void cmd_task(void *) {
 
 void setup() {
   link_begin();
+  link_vigia_start();   // antes de tudo: o boot (camera + cadastro) leva ~20 s e o vigia ja protege
   delay(200);
   LOGF("Jaspy iniciando (%s): camera com reconhecimento facial...", BOARD_NAME);
   // Por que reiniciou? (02/12/2026: a placa travou 2x com o USB mudo; sem isto so dava para adivinhar)

@@ -16,5 +16,6 @@ void link_send(char type, const void *data, size_t len);
 void link_log(const char *fmt, ...);                 // printf -> quadro 'L'
 void link_start_rx(void (*on_cmd)(const char *cmd)); // tarefa que recebe quadros do PC
 bool link_mic_on();                                  // o PC pediu o microfone pelo USB (renovado a cada 2 s)
+void link_vigia_start();                             // watchdog de hardware: USB mudo -> reinicio total (ver link.cpp)
 
 #define LOGF(...) link_log(__VA_ARGS__)

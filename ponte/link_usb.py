@@ -47,6 +47,16 @@ class UsbRobot:
         threading.Thread(target=self._rx, daemon=True).start()
         threading.Thread(target=self._keepalive, daemon=True).start()
         self.host = f"USB {self.port}"
+        import atexit
+        atexit.register(self.tchau)   # saida normal: a placa desarma o vigia e nao se reinicia a toa
+
+    def tchau(self):
+        """Avisa a placa que o PC saiu de proposito (o vigia dela so reinicia quando o PC some de repente)."""
+        try:
+            self.cmd("tchau")
+            time.sleep(0.1)
+        except Exception:
+            pass
 
     def _open(self):
         s = serial.Serial()
@@ -188,6 +198,8 @@ class UsbRobot:
         # placa nao responde 'stats', o PC reinicia a placa sozinho - ninguem precisa desplugar.
         ultimo_reinicio = 0.0
         while True:
+            if not self._mic_wanted:
+                self.cmd("oi")   # mantem o vigia da placa alimentado (sem nada do PC por 10 s ela se reinicia)
             if self._mic_wanted:
                 try:
                     self.cmd("mic 1")

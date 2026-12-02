@@ -1,9 +1,52 @@
 #include "link.h"
 #include "robo.h"
+#include "hal/wdt_hal.h"   // watchdog do RTC (o soc/rtc_wdt.h do core 2.0.17 nao compila no S3)
+#include "soc/rtc.h"
 
 static SemaphoreHandle_t tx_mutex;
 static void (*cmd_cb)(const char *) = NULL;
 static volatile uint32_t mic_req_until = 0;
+
+// ---------- vigia do USB (02/12/2026) ----------
+// A placa travou 3x com o USB mudo (o Windows: "dispositivo nao esta funcionando") e so voltava desplugando
+// o cabo. Agora: enquanto o PC conversa com a placa (qualquer quadro valido), esta tarefa alimenta o watchdog
+// de HARDWARE do RTC. Se o PC some de repente por mais de 10 s (USB travado ou programa morto), ela para de
+// alimentar e o watchdog faz o reinicio TOTAL do chip (RTC + USB), o equivalente eletrico a replugar o cabo.
+// Saida normal do PC manda "tchau" (desarma). Firmware congelado tambem para de alimentar -> reinicia.
+static volatile uint32_t ultimo_rx_ms = 0;
+static volatile bool vigia_armado = false;     // so arma depois de o PC aparecer (sem PC nunca reinicia)
+static volatile bool vigia_forcar = false;     // comando "reinicio_total" (teste)
+#define VIGIA_SEM_PC_MS 10000
+#define VIGIA_WDT_MS    6000
+
+static wdt_hal_context_t rwdt = {};
+
+static void rwdt_feed() {
+  wdt_hal_write_protect_disable(&rwdt);
+  wdt_hal_feed(&rwdt);
+  wdt_hal_write_protect_enable(&rwdt);
+}
+
+static void vigia_task(void *) {
+  uint32_t ticks = (uint64_t)VIGIA_WDT_MS * rtc_clk_slow_freq_get_hz() / 1000;
+  wdt_hal_init(&rwdt, WDT_RWDT, 0, false);
+  wdt_hal_write_protect_disable(&rwdt);
+  wdt_hal_config_stage(&rwdt, WDT_STAGE0, ticks, WDT_STAGE_ACTION_RESET_RTC);   // reinicio total (inclui o USB)
+  wdt_hal_set_flashboot_en(&rwdt, false);
+  wdt_hal_enable(&rwdt);
+  wdt_hal_write_protect_enable(&rwdt);
+  bool avisou = false;
+  while (true) {
+    bool pc_sumiu = vigia_armado && (millis() - ultimo_rx_ms) > VIGIA_SEM_PC_MS;
+    if (!pc_sumiu && !vigia_forcar) { rwdt_feed(); avisou = false; }
+    else if (!avisou) { LOGF("[vigia] PC mudo: reinicio total em %u s", (unsigned)VIGIA_WDT_MS / 1000); avisou = true; }
+    delay(500);
+  }
+}
+
+void link_vigia_start() {
+  xTaskCreatePinnedToCore(vigia_task, "vigia", 3072, NULL, 2, NULL, 1);
+}
 
 // A XIAO ESP32-S3 usa a USB NATIVA do chip (Serial = HWCDC, sem conversor CH343); a Freenove usa a
 // UART0 + CH343. Cada classe tem um conjunto diferente de ajustes, entao os chamamos so se existirem.
@@ -64,6 +107,7 @@ void link_log(const char *fmt, ...) {
 bool link_mic_on() { return (int32_t)(mic_req_until - millis()) > 0; }
 
 static void handle(char type, uint8_t *d, size_t len) {
+  ultimo_rx_ms = millis(); vigia_armado = true;   // o PC esta vivo
   switch (type) {
     case 'B': robo_spk_begin(); break;
     case 'A': robo_spk_push(d, len); break;
@@ -72,6 +116,9 @@ static void handle(char type, uint8_t *d, size_t len) {
       d[len] = 0;
       const char *c = (const char *)d;
       if (!strncmp(c, "mic ", 4)) { mic_req_until = atoi(c + 4) ? millis() + 4000 : 0; break; }
+      if (!strcmp(c, "oi")) break;                                         // so mantem o vigia alimentado
+      if (!strcmp(c, "tchau")) { vigia_armado = false; mic_req_until = 0; LOGF("[vigia] PC saiu (tchau)"); break; }
+      if (!strcmp(c, "reinicio_total")) { vigia_forcar = true; LOGF("[vigia] reinicio total pedido"); break; }
       if (cmd_cb) cmd_cb(c);
       break;
     }

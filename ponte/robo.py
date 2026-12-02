@@ -898,6 +898,8 @@ def main():
             if musica: musica.parar()
             if robot is not None:
                 robot.mic_stop(); robot.echo(False); robot.track(False); robot.sleep_camera()
+                if hasattr(robot, "tchau"):
+                    robot.tchau()
                 time.sleep(0.5)
                 if hasattr(robot, "ser"):
                     robot.ser.close()
