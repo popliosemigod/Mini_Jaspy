@@ -60,6 +60,7 @@ Responda SEMPRE e SOMENTE com um JSON valido, sem nada antes ou depois:
   {"tipo": "pesquisar", "busca": "..."}                        pesquisa no Google pelo Chrome
   {"tipo": "midia", "comando": "pausar|continuar|proxima|anterior|volume_pc_mais|volume_pc_menos"}
   {"tipo": "volume", "valor": 0-100 | "mais" | "menos"}        volume da sua voz
+  {"tipo": "camera"}                                           abre no computador a sua camera ao vivo
   {"tipo": "apresentacao", "tema": "...", "publico": "..."}    cria slides, abre no Chrome e voce explica como professor
   {"tipo": "tarefa", "pedido": "descricao completa do que fazer no computador"}  (lenta: so se nada acima servir)
   Pedido duplo ("parar a musica e pesquisar X"): use a acao da outra parte ("pesquisar"); a musica para sozinha.
@@ -563,6 +564,55 @@ class Mouth:
                     self.musica.continuar()
 
 
+class CameraAoVivo:
+    """'Jaspy, abre a camera': pagina local (127.0.0.1:8766) com a camera da placa ao vivo, pelo cabo USB,
+    sem Wi-Fi. Cada quadro e um 'capture' (JPEG com os quadrados de rosto, ~5 por segundo). A camera fica
+    acordada so enquanto a pagina estiver aberta."""
+
+    PORTA = 8766
+    PAGINA = (b"<!doctype html><meta charset=utf-8><title>Camera do Jaspy</title>"
+              b"<style>body{margin:0;background:#111;display:grid;place-items:center;height:100vh}"
+              b"img{max-width:100vw;max-height:100vh;image-rendering:auto}</style>"
+              b"<img src=/ao-vivo alt='camera do Jaspy'>")
+
+    def __init__(self, robot):
+        self.robot, self.srv = robot, None
+
+    def abrir(self):
+        if self.srv is None:
+            import http.server
+            robot = self.robot
+
+            class H(http.server.BaseHTTPRequestHandler):
+                def log_message(self, *a):
+                    pass
+
+                def do_GET(self):
+                    if self.path != "/ao-vivo":
+                        self.send_response(200); self.send_header("Content-Type", "text/html")
+                        self.end_headers(); self.wfile.write(CameraAoVivo.PAGINA); return
+                    self.send_response(200)
+                    self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=quadro")
+                    self.end_headers()
+                    ultimo_wake = 0
+                    try:
+                        while True:
+                            if time.time() - ultimo_wake > 3:
+                                robot.wake(6000); ultimo_wake = time.time()   # acordada enquanto assistem
+                            jpg = robot.capture(3)
+                            if jpg:
+                                self.wfile.write(b"--quadro\r\nContent-Type: image/jpeg\r\nContent-Length: "
+                                                 + str(len(jpg)).encode() + b"\r\n\r\n" + jpg + b"\r\n")
+                            time.sleep(0.15)
+                    except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+                        pass   # fecharam a pagina
+
+            self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", self.PORTA), H)
+            threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+            log(f"[camera] ao vivo em http://127.0.0.1:{self.PORTA}/")
+        return f"http://127.0.0.1:{self.PORTA}/"
+
+
 class Thinking:
     """'Hmmm' enquanto pensa: um na hora do silencio e outros a cada ~5 s se demorar (no maximo 3)."""
 
@@ -814,6 +864,8 @@ def main():
         robot.track(False)   # comeca dormindo: pescoco parado, camera dormindo
     executor = Executor(robot, falar, agente, apresentador)
     executor.ocupado_falando = lambda: mouth.lock.locked()
+    if robot is not None and args.transporte == "usb":
+        executor.abrir_camera = CameraAoVivo(robot).abrir
     mouth.musica = executor.musica
     musica = executor.musica
 

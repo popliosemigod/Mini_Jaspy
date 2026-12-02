@@ -96,6 +96,8 @@ def respostas_locais(texto, voc, robo_volume=None):
     if m:
         busca = limpo[m.start(1):m.end(1)] if len(tl) == len(limpo) else m.group(1)
         return {"fala": f"{voc}, abrindo {busca} no YouTube.", "gesto": "sim", "acao": {"tipo": "youtube", "busca": busca}}
+    if re.search(r"\b(abr\w*|mostr\w*|ver|liga\w*|tela|imagem)\b.{0,40}\bcamera\b|\bcamera\b.{0,25}\b(computador|tela|pc)\b", t):
+        return {"fala": f"{voc}, abrir camera no computador.", "gesto": "sim", "acao": {"tipo": "camera"}}
     if re.search(r"\b(para a apresentacao|parar a apresentacao|chega de aula|encerra a aula)\b", t):
         return {"fala": f"{voc}, aula encerrada.", "acao": {"tipo": "parar_apresentacao"}}
     return None
@@ -371,6 +373,11 @@ class Executor:
                     threading.Thread(target=self._tocar_no_robo, args=(busca, voc), daemon=True).start()
                 else:
                     abrir_no_chrome(youtube_primeiro(busca))
+            elif tipo == "camera":
+                url = self.abrir_camera() if getattr(self, "abrir_camera", None) else None
+                if not url:
+                    raise RuntimeError("camera ao vivo indisponivel (sem placa)")
+                abrir_no_chrome(url, nova_janela=True)
             elif tipo in ("youtube", "video"):
                 abrir_no_chrome(youtube_primeiro(onde_tocar(acao.get("busca") or "")[0]))
             elif tipo == "abrir":
