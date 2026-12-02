@@ -16,7 +16,10 @@
 
 ---
 
-## 0. Atualização 2026-11-30 — Jaspy na XIAO ESP32-S3 Sense (✅ gravado e ensaiado na placa: §0.5 e §0.6)
+> **⚠️ Pendências abertas: ver "PENDÊNCIAS" no fim da §0.8** (Jaspy sem resposta às vezes, nunca depender
+> de replugar o cabo, reconhecimento facial, pescoço parado).
+
+## 0. Atualização 2026-11-30 — Jaspy na XIAO ESP32-S3 Sense (✅ gravado e ensaiado na placa: §0.5 a §0.8)
 
 Feito sem acesso à placa e sem conseguir compilar no ambiente da nuvem (sem acesso ao registro do
 PlatformIO). **Primeira tarefa na máquina: `pio run` em `cam/`, corrigir o que o compilador apontar, gravar e testar.**
@@ -147,6 +150,46 @@ gesto espera o anterior chegar.
   e a XIAO, ou fio de sinal fora do D0/D1. **Não resolvido.**
 - Placa travou uma vez na abertura da porta ("dispositivo não está funcionando") e só voltou com replugue;
   desabilitar/habilitar o dispositivo no Windows **piorou** (ele some). Não repetir isso.
+
+### 0.8 Vigia de hardware, câmera no PC e pendências (02/12/2026, madrugada)
+
+**Feito:**
+- **Vigia de hardware na placa** (`cam/src/link.cpp`): watchdog do RTC (`wdt_hal`, o `soc/rtc_wdt.h` do core
+  2.0.17 não compila no S3) alimentado enquanto o PC conversa. PC mudo por 10 s → **reinício total do chip**
+  (a porta some e volta no Windows, como num replugue). O PC manda `oi` a cada 1,5 s e `tchau` ao sair
+  normalmente (desarma); `reinicio_total` força (teste). Ensaiado: `reinicio_total` → porta sumiu e voltou em
+  6 s; cliente puxando fotos **morto à força** → placa se reiniciou sozinha (boot_motivo 7) e respondeu.
+- O firmware registra o motivo do reinício (`[boot] motivo do reinicio`, `boot_motivo` no `stats`); o robo.py
+  mostra ao conectar. Escrita no PC com prazo de 1 s; saída educada do robo.py (`ponte/.parar` ou Ctrl+C);
+  robo.py espera o boot (~20 s) antes de reiniciar a placa.
+- **Câmera ao vivo no computador** pelo cabo, sem Wi-Fi: "Jaspy, abre a câmera" → janela própria maximizada
+  (`127.0.0.1:8766`), imagem ampliada para a tela, 2–3 quadros/s (320×240).
+
+**Como a placa travava (3× nesta noite, só voltava replugando):** Windows com a porta presente, mas
+"dispositivo não está funcionando"; nem o esptool alcançava o chip. Duas vezes logo depois de matar o
+robo.py com a câmera mandando imagem; uma com o Jaspy rodando (~14 s após acordar com a câmera). Causa raiz
+**não confirmada** — o vigia trata a consequência.
+
+## ⚠️ PENDÊNCIAS (pedido do dono, 02/12/2026) — retomar por aqui
+
+1. **Às vezes o Jaspy não responde nada, ou para de processar.** Nunca pode acontecer. Sintomas vistos:
+   frase captada que vira transcrição vazia (`""`) e é descartada; microfone que para de chegar
+   (`reconectando ao microfone`); placa muda (travamento acima). Próximo passo: rodar com `--salvar-audio` e
+   anotar cada frase sem resposta (o que foi dito × o que o Whisper ouviu × o que o log mostra); garantir que
+   TODA frase com "Jaspy" ganhe uma resposta falada, nem que seja "Mestre, não entender. Repetir.".
+2. **Nunca mais depender de replugar o cabo.** O vigia de hardware (§0.8) foi ensaiado com o reinício forçado
+   e com o programa morto à força, mas **ainda não com um travamento real do USB**. Validar no uso: se a placa
+   travar, o log tem que mostrar `[vigia] PC mudo` e a placa voltar sozinha em ~20 s. Se não voltar, investigar
+   a causa raiz (energia? HWCDC? câmera) — replugue não é solução aceita.
+3. **Reconhecimento facial — ajustar** (funciona: reconhece o dono como Mestre e outras pessoas como Estranho).
+   Medido: semelhança do dono 0,56–0,64 com limiar `MATCH_THRESHOLD 0.55` (perto demais: o dono já saiu como
+   "Estranho 0,51/0,53" em alguns quadros) e metade dos quadros sem rosto ("nenhum rosto"). Ideias: mais fotos
+   de cadastro (ângulos/luz da mesa), média de vários quadros antes de decidir, revisar o limiar.
+4. **Pescoço não se mexe** com o PWM certo saindo (pan 50→129, tilt 60→119; `ferramentas/teste_pescoco.py`).
+   Fonte 5,5 V regulada nos servos, GND comum, sinal em D0/D1 (confirmado pelo dono). Próximo: medir o sinal
+   no D0 com multímetro (~0,2–0,3 V DC em movimento) e testar um servo direto no 5V/GND da XIAO.
+5. Menores: busca de música leva palavras extras ("aí uma sepultura, roots"); câmera ao vivo em 320×240
+   (ampliar exige mudar o tamanho de quadro no firmware); a 1ª resposta da sessão é lenta (~5 s de foto).
 
 ---
 
