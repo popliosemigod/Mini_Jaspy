@@ -44,6 +44,7 @@ class UsbRobot:
         self.ultimo_mic = time.time()   # ultimo quadro 'M' recebido (vigia do link)
         self.reinicios = 0
         self.escrita_travada = False
+        self.ultimo_quadro = time.time()
         threading.Thread(target=self._rx, daemon=True).start()
         threading.Thread(target=self._keepalive, daemon=True).start()
         self.host = f"USB {self.port}"
@@ -79,7 +80,9 @@ class UsbRobot:
             try:
                 self.port = find_port() or self.port
                 self.ser = self._open()
-                self.on_log(f"[link] porta {self.port} reaberta")
+                self.on_log(f"[link] porta {self.port} reaberta (a placa reiniciou)")
+                self.ultimo_mic = time.time() + 30          # boot (~20 s) antes de vigiar o microfone
+                threading.Thread(target=self._motivo_do_reinicio, daemon=True).start()
                 return
             except Exception:
                 continue
@@ -154,6 +157,7 @@ class UsbRobot:
                 self._dispatch(typ, payload)
 
     def _dispatch(self, typ, p):
+        self.ultimo_quadro = time.time()   # qualquer quadro: a placa esta viva (ou no boot, mandando log)
         if typ == "M":
             self.ultimo_mic = time.time()
             if self._mic_wanted:
@@ -177,6 +181,20 @@ class UsbRobot:
             except ValueError:
                 self._stats = None
             self._stats_ev.set()
+
+    MOTIVOS = {1: "ligou", 3: "software/cabo", 4: "PANICO (erro no firmware)", 5: "watchdog", 6: "watchdog",
+               7: "vigia/watchdog do RTC", 9: "QUEDA DE TENSAO (brownout)"}
+
+    def _motivo_do_reinicio(self):
+        """Depois de um reinicio inesperado, registra o porque (a linha [boot] se perde com a porta caida)."""
+        fim = time.time() + 40
+        while time.time() < fim:
+            st = self.stats(1)
+            if st is not None:
+                m = st.get("boot_motivo")
+                self.on_log(f"[link] placa de volta; motivo do reinicio: {self.MOTIVOS.get(m, m)}")
+                return
+            time.sleep(1)
 
     def reiniciar_placa(self):
         """Reinicia o chip pelo proprio cabo (sem botao), como o esptool faz: RTS alto com DTR baixo.
@@ -205,7 +223,11 @@ class UsbRobot:
                     self.cmd("mic 1")
                 except Exception:
                     pass
-                if time.time() - self.ultimo_mic > 8 and time.time() - ultimo_reinicio > 60:
+                # so reinicia se a placa estiver MUDA (nem log chegando): mandando log ela esta viva ou no
+                # boot (02/12/2026: o PC reiniciava a placa no meio do boot, em ciclo)
+                muda = time.time() - self.ultimo_quadro > 8
+                if time.time() - self.ultimo_mic > 8 and time.time() - ultimo_reinicio > 60 \
+                        and (self.escrita_travada or muda):
                     if self.escrita_travada or self.stats(2) is None:
                         self.escrita_travada = False
                         ultimo_reinicio = time.time()

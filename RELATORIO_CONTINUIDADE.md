@@ -170,6 +170,16 @@ gesto espera o anterior chegar.
 robo.py com a câmera mandando imagem; uma com o Jaspy rodando (~14 s após acordar com a câmera). Causa raiz
 **não confirmada** — o vigia trata a consequência.
 
+**O próprio vigia causou um laço de reinícios (02/12/2026, noite):** criado com prioridade 2 no núcleo 1, ele
+ficava sem CPU enquanto o reconhecimento facial (`vision_task`, prioridade 5, sem pausa com a câmera ligada)
+rodava; o watchdog não era alimentado e a placa reiniciava ~14 s depois de cada "Jaspy" (log 01:01:07 e
+01:02:07). Em seguida o vigia do PC (`link_usb.py`) reiniciava a placa **no meio do boot** — 15 vezes numa
+noite. Correções: vigia com **prioridade máxima** (`configMAX_PRIORITIES - 1`; só faz uma conta a cada 0,5 s);
+o PC só reinicia a placa se ela estiver **totalmente muda** (nenhum quadro em 8 s, não só o microfone), e ao
+reabrir a porta espera 30 s e registra o motivo do reinício. **Compila; ainda não gravado nem ensaiado** — a
+placa estava fora do barramento USB (COM13 ausente) quando fui gravar. Ensaio pendente: câmera ligada 60 s+
+sem reinício (`uptime` só crescendo, nenhum `boot_motivo` 7) e `reinicio_total` ainda funcionando.
+
 ## ⚠️ PENDÊNCIAS (pedido do dono, 02/12/2026) — retomar por aqui
 
 1. **Às vezes o Jaspy não responde nada, ou para de processar.** Nunca pode acontecer. Sintomas vistos:
@@ -180,7 +190,9 @@ robo.py com a câmera mandando imagem; uma com o Jaspy rodando (~14 s após acor
 2. **Nunca mais depender de replugar o cabo.** O vigia de hardware (§0.8) foi ensaiado com o reinício forçado
    e com o programa morto à força, mas **ainda não com um travamento real do USB**. Validar no uso: se a placa
    travar, o log tem que mostrar `[vigia] PC mudo` e a placa voltar sozinha em ~20 s. Se não voltar, investigar
-   a causa raiz (energia? HWCDC? câmera) — replugue não é solução aceita.
+   a causa raiz (energia? HWCDC? câmera) — replugue não é solução aceita. **Antes disso: gravar o firmware
+   com o vigia em prioridade máxima** (`ferramentas\gravar_auto.py`) — o anterior se reiniciava sozinho com
+   a câmera ligada (ver o laço de reinícios acima).
 3. **Reconhecimento facial — ajustar** (funciona: reconhece o dono como Mestre e outras pessoas como Estranho).
    Medido: semelhança do dono 0,56–0,64 com limiar `MATCH_THRESHOLD 0.55` (perto demais: o dono já saiu como
    "Estranho 0,51/0,53" em alguns quadros) e metade dos quadros sem rosto ("nenhum rosto"). Ideias: mais fotos

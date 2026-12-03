@@ -45,7 +45,10 @@ static void vigia_task(void *) {
 }
 
 void link_vigia_start() {
-  xTaskCreatePinnedToCore(vigia_task, "vigia", 3072, NULL, 2, NULL, 1);
+  // PRIORIDADE MAXIMA: com prioridade 2 no nucleo 1 o reconhecimento facial (prioridade 5, sem pausa com a
+  // camera ligada) nao deixava o vigia rodar, o watchdog nao era alimentado e a placa reiniciava ~14 s depois
+  // de cada "Jaspy" (02/12/2026, log 01:01:07 e 01:02:07). O vigia so faz uma conta a cada 0,5 s.
+  xTaskCreatePinnedToCore(vigia_task, "vigia", 3072, NULL, configMAX_PRIORITIES - 1, NULL, 1);
 }
 
 // A XIAO ESP32-S3 usa a USB NATIVA do chip (Serial = HWCDC, sem conversor CH343); a Freenove usa a
