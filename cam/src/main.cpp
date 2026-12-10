@@ -270,9 +270,12 @@ static void vision_task(void *) {
 
     xSemaphoreTake(frame_mutex, portMAX_DELAY);
     if (ok) { free(last_jpg); last_jpg = jpg; last_jpg_len = jlen; frame_id++; }
+    // cx/cy: centro do maior rosto no quadro (320x240), -1 sem rosto - o teste_seguir.py mede o rastreio com eles
     snprintf(faces_json, sizeof(faces_json),
-             "{\"faces\":%d,\"fps\":%.1f,\"list\":[%s],\"pan\":%d,\"tilt\":%d,\"track\":%d,\"speaking\":%d}",
-             n, fps, list.c_str(), robo_pan(), robo_tilt(), robo_tracking(), robo_speaking());
+             "{\"faces\":%d,\"fps\":%.1f,\"list\":[%s],\"cx\":%d,\"cy\":%d,\"pan\":%d,\"tilt\":%d,\"track\":%d,"
+             "\"speaking\":%d}",
+             n, fps, list.c_str(), best_area > 0 ? best_cx : -1, best_area > 0 ? best_cy : -1, robo_pan(),
+             robo_tilt(), robo_tracking(), robo_speaking());
     xSemaphoreGive(frame_mutex);
 
     // so loga quando muda quem esta na frente da camera

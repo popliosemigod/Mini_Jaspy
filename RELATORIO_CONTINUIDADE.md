@@ -21,8 +21,8 @@ em 2026-11-30). Repositório:
 > e o relógio dos servos no `stats`. O pescoço foi provado com o firmware oficial (§0.9). Conferência de
 > 1 minuto: `ponte\.venv\Scripts\python ferramentas\checagem.py`.
 >
-> **Pendências abertas: ver "PENDÊNCIAS" logo depois da §0.9** (Jaspy sem resposta às vezes, placa que sai
-> do USB, reconhecimento facial).
+> **Pendências abertas: ver "PENDÊNCIAS" logo depois da §0.10** (Jaspy sem resposta às vezes, placa que sai
+> do USB, reconhecimento facial, rastreio do rosto).
 
 ## 0. Atualização 2026-11-30 — Jaspy na XIAO ESP32-S3 Sense (✅ gravado e ensaiado na placa: §0.5 a §0.8)
 
@@ -247,6 +247,28 @@ Outros fatos do dia:
 - A XIAO ficou fora do barramento USB (sem nenhum aviso no Windows, nem de erro) até 22:17:32. No mesmo
   segundo em que voltou, o `gravar_auto.py`, que esperava desde 22:12, a encontrou e gravou sem comando.
 
+### 0.10 Rastreio do rosto — preparado, ainda não validado (09/12/2026)
+
+O firmware já segue o rosto com o rastreio ligado (`track 1`, `robo_track_face` em `cam/src/robo.cpp`):
+
+- zona morta de 25 px na horizontal e 20 px na vertical;
+- 0,04 grau por pixel de erro, no máximo 10 graus/s, sempre dentro de 50..130.
+
+As fotos da §0.9 conferem as direções: PAN maior desliza a cena para a direita na imagem; TILT 60 olha o
+teto e TILT 120 olha à frente.
+
+- O status de rostos (`faces`) passou a trazer `cx`/`cy`: o centro do maior rosto no quadro de 320×240, ou
+  -1 sem rosto.
+- `ferramentas/teste_seguir.py [segundos] [--fotos PASTA_FORA_DO_REPO]` liga câmera e rastreio.
+  - A cada ~0,5 s mede a distância do rosto ao centro e o ângulo do pescoço.
+  - No fim, diz se o rosto chegou mais perto do centro depois de a cabeça girar. É a prova física de que a
+    direção está certa.
+- **Única rodada (23:04–23:06): nenhum rosto em 75 s** (143 amostras), então o pescoço ficou parado.
+  - As fotos mostram por quê: em 90/90 a câmera apontava para o teto, a porta e a janela, sem ninguém no
+    quadro.
+  - **O rastreio não foi validado.**
+  - 8 de 151 respostas se perderam no cabo (~5 %), mais um dado para a pendência 1.
+
 ## ⚠️ PENDÊNCIAS (pedido do dono, 02/12/2026; atualizado 09/12) — retomar por aqui
 
 **Estado:** a placa está com o firmware do Jaspy (09/12). Pescoço resolvido (item 4).
@@ -274,6 +296,9 @@ Outros fatos do dia:
    provado pela câmera da cabeça (§0.9). A causa do defeito de 02/12 não foi encontrada.
 5. Menores: busca de música leva palavras extras ("aí uma sepultura, roots"); câmera ao vivo em 320×240
    (ampliar exige mudar o tamanho de quadro no firmware); a 1ª resposta da sessão é lenta (~5 s de foto).
+6. **Rastreio do rosto — validar** (§0.10). Repetir o `teste_seguir.py` com o dono de frente para a
+   câmera, conferindo o enquadramento nas fotos. Ideia, não testada: o centro 90/90 aponta para cima; para
+   quem está sentado em frente, começar com o TILT mais baixo ou varrer até achar um rosto.
 
 ---
 
