@@ -17,12 +17,12 @@ em 2026-11-30). Repositório:
 
 ---
 
-> **⚠️ Estado em 09/12/2026: a placa está com o firmware de TESTE do pescoço** (`ferramentas/servo_xiao`,
-> servos varrendo sem parar). Antes de tudo, grave o Jaspy de volta, sem botão:
-> `ponte\.venv\Scripts\python ferramentas\gravar_auto.py`.
+> **Estado em 09/12/2026 (noite): a placa está com o firmware do Jaspy**, com o vigia em prioridade máxima
+> e o relógio dos servos no `stats`. O pescoço foi provado com o firmware oficial (§0.9). Conferência de
+> 1 minuto: `ponte\.venv\Scripts\python ferramentas\checagem.py`.
 >
 > **Pendências abertas: ver "PENDÊNCIAS" logo depois da §0.9** (Jaspy sem resposta às vezes, placa que sai
-> do USB, reconhecimento facial, pescoço com o firmware principal).
+> do USB, reconhecimento facial).
 
 ## 0. Atualização 2026-11-30 — Jaspy na XIAO ESP32-S3 Sense (✅ gravado e ensaiado na placa: §0.5 a §0.8)
 
@@ -181,11 +181,11 @@ rodava; o watchdog não era alimentado e a placa reiniciava ~14 s depois de cada
 01:02:07). Em seguida o vigia do PC (`link_usb.py`) reiniciava a placa **no meio do boot** — 15 vezes numa
 noite. Correções: vigia com **prioridade máxima** (`configMAX_PRIORITIES - 1`; só faz uma conta a cada 0,5 s);
 o PC só reinicia a placa se ela estiver **totalmente muda** (nenhum quadro em 8 s, não só o microfone), e ao
-reabrir a porta espera 30 s e registra o motivo do reinício. **Compila; ainda não gravado nem ensaiado** — a
-placa estava fora do barramento USB (COM13 ausente) quando fui gravar. Ensaio pendente: câmera ligada 60 s+
-sem reinício (`uptime` só crescendo, nenhum `boot_motivo` 7) e `reinicio_total` ainda funcionando.
+reabrir a porta espera 30 s e registra o motivo do reinício. **Gravado em 09/12/2026.** Ensaiado: câmera
+ligada por 66 s com o PC conectado (vigia armado), sem reinício (`uptime` contínuo de 128 s a 216 s). Ainda
+não reensaiado depois da correção: `reinicio_total`.
 
-### 0.9 Pescoço provado no pino (09/12/2026)
+### 0.9 Pescoço provado no pino e com o firmware oficial (09/12/2026)
 
 **Servos, fiação e pinos D0/D1 estão bons.** O firmware isolado `ferramentas/servo_xiao` tem só os dois
 servos, sem câmera, áudio nem link. Ele usa a mesma configuração do Jaspy (D0/D1, LEDC canais 4/5 no timer
@@ -199,11 +199,41 @@ mexendo. Medido:
 | 90°    | 1500 µs        | 1499 µs         | 1498–1499 µs     |
 | 130°   | 1944 µs        | 1942 µs         | 1944 µs          |
 
-Consequência: o pescoço parado de 02/12 não está nos servos. Ele está no **firmware principal** (algo
-mexendo no D0/D1 ou no LEDC) ou na alimentação daquele dia. O `teste_pescoco.py` só provava o ângulo
-calculado (`pan_now`), não o pulso que sai no pino.
+**Com o firmware oficial do Jaspy (22:53–22:56), o pescoço também mexe.** O `ferramentas/teste_pescoco.py`
+rodou em duas rodadas, com o Jaspy anunciando cada movimento: câmera dormindo e câmera ligada (como na
+conversa). Os sete movimentos chegaram ao alvo nas duas. Na rodada com a câmera, a própria câmera da cabeça
+fotografou cada posição, e a cena mudou em cada uma:
 
-- Gravar o teste: `ponte\.venv\Scripts\python ferramentas\gravar_auto.py --projeto ferramentas\servo_xiao`
+| Comando  | O que a câmera da cabeça viu         |
+| -------- | ------------------------------------ |
+| PAN 50°  | a porta                              |
+| PAN 130° | a bancada (monitor e impressora 3D)  |
+| TILT 60° | o teto                               |
+| TILT 120°| a frente do robô                     |
+
+Relógio real dos servos, lido dos registradores do LEDC (`servo_hz` e `ledc_sel` no `stats`):
+
+| Câmera   | Servos | Relógio global do LEDC | Timer 0 do LEDC |
+| -------- | ------ | ---------------------- | --------------- |
+| dormindo | 50 Hz  | XTAL 40 MHz            | 0 (sem uso)     |
+| ligada   | 50 Hz  | XTAL 40 MHz            | 0 (sem uso)     |
+
+**Hipótese descartada pela medição:** no S3 todos os timers do LEDC dividem um relógio global. O Arduino
+2.0.17 põe os servos no XTAL, e suspeitei que a câmera, ao acordar, trocasse esse relógio para o APB. A
+câmera deste S3 **não usa o LEDC** (timer 0 em zero com ela ligada), então não há conflito. Mesmo assim o
+`teste_pescoco.py` passou a conferir `servo_hz` antes de mexer: fora de 45..55 Hz ele não mexe.
+
+Consequência: servos, fiação, pinos e firmware estão bons hoje. **O pescoço parado de 02/12 não tem causa
+encontrada**; o mais provável é a alimentação ou a fiação daquele dia (não confirmado). O
+`teste_pescoco.py` antigo só provava o ângulo calculado (`pan_now`), não o movimento.
+
+Cuidado: `ledc_get_freq()`, do driver do LEDC, **derrubava a placa** (pânico) a cada `stats`. O relógio é
+lido direto dos registradores (`ledc_hz()` em `cam/src/robo.cpp`).
+
+- Teste oficial: `ponte\.venv\Scripts\python ferramentas\teste_pescoco.py [--camera] [--so-medir]`.
+  `--camera --fotos PASTA` tira uma foto por posição. Use uma pasta fora do repositório: as fotos mostram o
+  cômodo e as pessoas.
+- Gravar o teste isolado: `ponte\.venv\Scripts\python ferramentas\gravar_auto.py --projeto ferramentas\servo_xiao`
 - Ler as medições: `ponte\.venv\Scripts\python ferramentas\ler_servo.py [segundos] [c|s]`. `c` para no
   centro (multímetro em DC no sinal: ~0,25 V); `s` volta a varrer.
 - Voltar ao Jaspy: `ponte\.venv\Scripts\python ferramentas\gravar_auto.py`
@@ -219,20 +249,20 @@ Outros fatos do dia:
 
 ## ⚠️ PENDÊNCIAS (pedido do dono, 02/12/2026; atualizado 09/12) — retomar por aqui
 
-**Primeiro passo:** a placa está com o firmware de teste do pescoço. `ferramentas\gravar_auto.py` grava o
-Jaspy de volta, já com o vigia em prioridade máxima (§0.8), que ainda não foi gravado na placa.
+**Estado:** a placa está com o firmware do Jaspy (09/12). Pescoço resolvido (item 4).
 
 1. **Às vezes o Jaspy não responde nada, ou para de processar.** Nunca pode acontecer. Sintomas vistos:
    frase captada que vira transcrição vazia (`""`) e é descartada; microfone que para de chegar
    (`reconectando ao microfone`); placa muda (travamento acima). Próximo passo: rodar com `--salvar-audio` e
    anotar cada frase sem resposta (o que foi dito × o que o Whisper ouviu × o que o log mostra); garantir que
    TODA frase com "Jaspy" ganhe uma resposta falada, nem que seja "Mestre, não entender. Repetir.".
+   **Pista (09/12):** com a câmera ligada e fotos passando pelo cabo, o `stats` ficou ~10 s sem resposta,
+   e a placa **não** reiniciou. Respostas que se perdem no cabo sob carga da câmera são suspeitas.
 2. **Nunca mais depender de replugar o cabo.** O vigia de hardware (§0.8) foi ensaiado com o reinício forçado
    e com o programa morto à força, mas **ainda não com um travamento real do USB**. Validar no uso: se a placa
    travar, o log tem que mostrar `[vigia] PC mudo` e a placa voltar sozinha em ~20 s. Se não voltar, investigar
-   a causa raiz (energia? HWCDC? câmera) — replugue não é solução aceita. **Antes disso: gravar o firmware
-   com o vigia em prioridade máxima** (`ferramentas\gravar_auto.py`) — o anterior se reiniciava sozinho com
-   a câmera ligada (ver o laço de reinícios acima). **Em 09/12 o problema foi outro:** a placa estava fora
+   a causa raiz (energia? HWCDC? câmera) — replugue não é solução aceita. O vigia em prioridade máxima foi
+   gravado em 09/12 e aguentou 66 s de câmera ligada sem reinício. **Em 09/12 o problema foi outro:** a placa estava fora
    do barramento USB, sem nenhum nó no Windows, então nenhum programa no PC a alcança. Quando ela está no
    barramento, o `gravar_auto.py` a acha sozinho no mesmo segundo. Falta descobrir **por que ela sai do
    barramento**.
@@ -240,12 +270,8 @@ Jaspy de volta, já com o vigia em prioridade máxima (§0.8), que ainda não fo
    Medido: semelhança do dono 0,56–0,64 com limiar `MATCH_THRESHOLD 0.55` (perto demais: o dono já saiu como
    "Estranho 0,51/0,53" em alguns quadros) e metade dos quadros sem rosto ("nenhum rosto"). Ideias: mais fotos
    de cadastro (ângulos/luz da mesa), média de vários quadros antes de decidir, revisar o limiar.
-4. **Pescoço com o firmware principal.** Servos, fiação e pinos foram provados em 09/12 (§0.9). Em 02/12,
-   com o firmware do Jaspy, o pescoço não mexeu. Próximo: gravar o Jaspy e repetir o `teste_pescoco.py`
-   olhando para o pescoço. Se não mexer, o conflito está no firmware principal. Os suspeitos são a câmera,
-   reinicializada a cada "Jaspy", cujo XCLK também usa o LEDC, e qualquer coisa que reconfigure o GPIO 1/2.
-   Começar compilando sem a câmera. Ideia: levar a automedição do pino do `servo_xiao` para o `stats` do
-   Jaspy, para o firmware principal também provar o pulso.
+4. ✅ **Pescoço — resolvido em 09/12.** Mexe com o firmware oficial, com a câmera dormindo e ligada,
+   provado pela câmera da cabeça (§0.9). A causa do defeito de 02/12 não foi encontrada.
 5. Menores: busca de música leva palavras extras ("aí uma sepultura, roots"); câmera ao vivo em 320×240
    (ampliar exige mudar o tamanho de quadro no firmware); a 1ª resposta da sessão é lenta (~5 s de foto).
 

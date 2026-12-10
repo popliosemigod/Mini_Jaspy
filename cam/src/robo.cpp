@@ -2,6 +2,8 @@
 #include "link.h"
 #include <WiFi.h>
 #include "driver/i2s.h"
+#include "driver/ledc.h"
+#include "soc/ledc_struct.h"
 #include "freertos/stream_buffer.h"
 #include "lwip/sockets.h"
 #include <fcntl.h>
@@ -184,12 +186,30 @@ static volatile uint32_t tot_read = 0, tot_sent_pkts = 0, tot_send_fail = 0, tot
 static volatile bool echo_test = false;
 void robo_set_echo_test(bool on) { echo_test = on; }
 bool robo_echo_test() { return echo_test; }
+// Frequencia REAL de um timer do LEDC, lida direto dos registradores. Nada do driver: o ledc_get_freq
+// derrubava a placa (panico) a cada 'stats' (09/12/2026). Relogio global do S3 (apb_clk_sel):
+// 1 = APB 80 MHz, 2 = RC rapido (~17,5 MHz), 3 = XTAL 40 MHz; 0 = nenhum (LEDC zerado).
+static uint32_t ledc_hz(int timer) {
+  uint32_t sel = LEDC.conf.apb_clk_sel;
+  uint32_t div = LEDC.timer_group[0].timer[timer].conf.clock_divider;   // ponto fixo 10.8
+  uint32_t res = LEDC.timer_group[0].timer[timer].conf.duty_resolution;
+  uint64_t src = LEDC.timer_group[0].timer[timer].conf.tick_sel ? 1000000ULL
+               : sel == 1 ? 80000000ULL : sel == 3 ? 40000000ULL : sel == 2 ? 17500000ULL : 0;
+  if (!div || !src) return 0;
+  return (uint32_t)((src << 8) / (1ULL << res) / div);
+}
+
 void robo_stats_json(char *b, size_t n) {
+  // Relogio dos servos (timer 2) e do timer 0. No S3 todos os timers do LEDC dividem um relogio global, e
+  // suspeitei que a camera o trocasse. Medido em 09/12/2026: nao troca. A camera deste S3 nem usa o LEDC
+  // (xclk_hz 0 com ela ligada), os servos ficam em 50 Hz e o global em XTAL (ledc_sel 3). O campo fica como
+  // guarda: o teste_pescoco.py nao mexe o pescoco fora de 45..55 Hz.
   snprintf(b, n, "\"mic_lidas\":%u,\"mic_pacotes\":%u,\"mic_falhas_envio\":%u,\"mic_estouros\":%u,"
                  "\"mic_ouvinte\":%d,\"spk_pacotes\":%u,\"falando\":%d,\"eco\":%d,\"volume\":%d,\"volume_max\":%d,"
-                 "\"pan\":%d,\"tilt\":%d,\"placa\":\"%s\"",
+                 "\"pan\":%d,\"tilt\":%d,\"servo_hz\":%u,\"xclk_hz\":%u,\"ledc_sel\":%u,\"placa\":\"%s\"",
            tot_read, tot_sent_pkts, tot_send_fail, tot_dropped, mic_client_on, tot_spk_pkts, speaking, echo_test,
-           vol_pct, SPK_VOLUME_MAX, (int)pan_now, (int)tilt_now, BOARD_NAME);
+           vol_pct, SPK_VOLUME_MAX, (int)pan_now, (int)tilt_now, (unsigned)ledc_hz(2), (unsigned)ledc_hz(0),
+           (unsigned)LEDC.conf.apb_clk_sel, BOARD_NAME);
 }
 
 void robo_mic_stats(uint32_t *read_samples, uint32_t *sent_bytes, uint32_t *dropped) {
