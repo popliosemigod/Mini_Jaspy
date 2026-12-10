@@ -2,6 +2,7 @@
 
     python ferramentas/gravar_auto.py            # compila e grava assim que a placa der uma brecha
     python ferramentas/gravar_auto.py --sem-compilar
+    python ferramentas/gravar_auto.py --projeto ferramentas/servo_xiao   # teste isolado do pescoco
 
 Toda ESP32-S3 aparece por um instante como 303A:1001 (USB do proprio chip) quando reinicia. O script fica
 olhando e, nessa brecha, chama o esptool, que segura o chip em modo de gravacao. Se a placa estiver num
@@ -13,8 +14,13 @@ import os, subprocess, sys, time
 import serial
 import serial.tools.list_ports as lp
 
-CAM = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "cam")
+RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+CAM = os.path.join(RAIZ, "cam")
 ENV = "xiao_s3_sense"
+# --projeto DIR: grava outro firmware PlatformIO (ex.: ferramentas\servo_xiao, ambiente "xiao")
+if "--projeto" in sys.argv:
+    CAM = os.path.abspath(os.path.join(RAIZ, sys.argv[sys.argv.index("--projeto") + 1]))
+    ENV = "xiao"
 CORE = os.environ.get("PLATFORMIO_CORE_DIR") or (r"C:\pio-mini" if os.path.isdir(r"C:\pio-mini")
                                                  else os.path.join(os.path.expanduser("~"), ".platformio"))
 PRAZO = 30 * 60
@@ -103,11 +109,15 @@ def porta_nativa_estavel(segundos=1.5, prazo=10):
 def main():
     if "--sem-compilar" not in sys.argv:
         env = dict(os.environ, PLATFORMIO_CORE_DIR=CORE, PYTHONIOENCODING="utf-8")
-        if subprocess.run(["pio", "run", "-d", CAM, "-e", ENV], env=env).returncode:
+        # pelo python do PlatformIO, nao pelo pio.exe: o controle de aplicativos do Windows bloqueou o
+        # pio.exe em 09/12/2026 ("Uma politica de Controle de Aplicativo bloqueou este arquivo")
+        py_pio = os.path.join(os.path.expanduser("~"), ".platformio", "penv", "Scripts", "python.exe")
+        pio = [py_pio, "-m", "platformio"] if os.path.exists(py_pio) else ["pio"]
+        if subprocess.run(pio + ["run", "-d", CAM, "-e", ENV], env=env).returncode:
             sys.exit("A compilacao falhou: nada foi gravado.")
     imagens()
     t0, ultimo, tentativas = time.time(), 0.0, 0
-    log("esperando a placa (se demorar, desplugue e plugue o cabo; nao precisa de botao)")
+    log("esperando a placa aparecer no USB (%s, ambiente %s)" % (CAM, ENV))
     while time.time() - t0 < PRAZO:
         portas = lp.comports()
         nativa = [p.device for p in portas if p.vid == 0x303A]

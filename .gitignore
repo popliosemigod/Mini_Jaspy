@@ -35,3 +35,6 @@ ponte/.env
 ponte/cache_voz/
 ponte/oficina/
 ponte/.parar
+
+# Memoria de trabalho local (save devido): pesquisa, ensaios e erros. Conclusoes vao para o RELATORIO.
+CONTEXTO.md
